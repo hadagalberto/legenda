@@ -16,11 +16,7 @@ use legenda_core::transcript::{parse_transcript, TranscriptFormat, Word};
 use legenda_core::{warnings, PlainCue};
 
 fn cue(start_ms: i64, end_ms: i64, text: &str) -> PlainCue {
-    PlainCue {
-        start: Time::from_millis(start_ms),
-        end: Time::from_millis(end_ms),
-        text: text.to_owned(),
-    }
+    PlainCue::new(Time::from_millis(start_ms), Time::from_millis(end_ms), text.to_owned())
 }
 
 fn word(text: &str, start_ms: i64, end_ms: i64) -> Word {

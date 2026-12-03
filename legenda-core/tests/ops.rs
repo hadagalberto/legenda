@@ -7,11 +7,7 @@ use legenda_core::{Error, PlainCue, Rational, Time};
 use proptest::prelude::*;
 
 fn cue(start_ms: i64, end_ms: i64, text: &str) -> PlainCue {
-    PlainCue {
-        start: Time::from_millis(start_ms),
-        end: Time::from_millis(end_ms),
-        text: text.to_owned(),
-    }
+    PlainCue::new(Time::from_millis(start_ms), Time::from_millis(end_ms), text.to_owned())
 }
 
 fn short_cue() -> impl Strategy<Value = PlainCue> {

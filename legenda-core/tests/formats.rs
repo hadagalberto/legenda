@@ -281,3 +281,156 @@ fn format_detection_uses_extension_then_content() {
         Format::Ass
     );
 }
+
+// ---------------------------------------------------------------------------
+// Item 2 (2026-12 plan): the SRT `{\anN}` position tag.
+//
+// Expected strings are written by hand. `{\an8}` at the start of an SRT cue
+// moves it to the top (VLC, mpv and ffmpeg/libass honour it); in ASS the same
+// position is the `\an8` override, and in WebVTT it is `line:0`.
+// ---------------------------------------------------------------------------
+
+fn encoded(document: &Subtitle) -> String {
+    String::from_utf8(document.encode().unwrap()).unwrap()
+}
+
+fn converted(name: &str, from: Format, to: Format) -> String {
+    encoded(&convert::convert(&decode_fixture(name, from), to).unwrap())
+}
+
+#[test]
+fn an8_survives_srt_roundtrip() {
+    let document = decode_fixture("srt_an8.srt", Format::Srt);
+    let text = encoded(&document);
+    assert!(text.contains("00:00:02,000\n{\\an8}No topo\n"), "{text}");
+    // The neutral cue carries the position, not the tag text.
+    let cues = document.plain_cues().unwrap();
+    assert_eq!(cues[0].text, "No topo");
+    assert_eq!(cues[0].alignment, Some(8));
+    // Rebuilding SRT from neutral cues writes the tag back.
+    let rebuilt = Subtitle::from_plain(Format::Srt, &cues).unwrap();
+    assert!(encoded(&rebuilt).contains("\n{\\an8}No topo\n"));
+}
+
+#[test]
+fn an8_maps_to_ass_override() {
+    let text = converted("srt_an8.srt", Format::Srt, Format::Ass);
+    let dialogue = text.lines().find(|line| line.contains("No topo")).unwrap();
+    let fields: Vec<&str> = dialogue.splitn(10, ',').collect();
+    assert_eq!(fields[9], "{\\an8}No topo");
+}
+
+#[test]
+fn an8_maps_to_vtt_line_0() {
+    let text = converted("srt_an8.srt", Format::Srt, Format::Vtt);
+    let lines: Vec<&str> = text.lines().collect();
+    let timing = lines.iter().position(|line| line.starts_with("00:00:01.000 -->")).unwrap();
+    assert!(lines[timing].ends_with("line:0"), "{}", lines[timing]);
+    assert_eq!(lines[timing + 1], "No topo");
+}
+
+#[test]
+fn ass_an8_survives_to_srt() {
+    let input = "[Script Info]\nScriptType: v4.00+\n\n[Events]\n\
+                 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+                 Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\an8\\b1}Topo{\\b0}\n\
+                 Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\a6}Legado\n";
+    let document = Subtitle::decode(input.as_bytes(), Format::Ass).unwrap();
+    let srt = encoded(&convert::convert(&document, Format::Srt).unwrap());
+    assert!(srt.contains("00:00:02,000\n{\\an8}<b>Topo</b>\n"), "{srt}");
+    // Legacy SSA `\a6` is top centre: 2 (bottom centre) + 4 (top row).
+    assert!(srt.contains("00:00:04,000\n{\\an8}Legado\n"), "{srt}");
+}
+
+#[test]
+fn unknown_braces_are_literal() {
+    let document = decode_fixture("srt_an8.srt", Format::Srt);
+    let cues = document.plain_cues().unwrap();
+    assert_eq!(cues[1].text, "{not a tag} literal");
+    assert_eq!(cues[1].alignment, None);
+    // A tag that is not at the start of the cue is text, too.
+    let late = Subtitle::decode(b"1\n00:00:01,000 --> 00:00:02,000\nOi {\\an8}\n", Format::Srt)
+        .unwrap()
+        .plain_cues()
+        .unwrap();
+    assert_eq!((late[0].text.as_str(), late[0].alignment), ("Oi {\\an8}", None));
+    let vtt = converted("srt_an8.srt", Format::Srt, Format::Vtt);
+    assert!(vtt.contains("00:00:04.000\n{not a tag} literal\n"), "{vtt}");
+    // In ASS, braces open override blocks, so literal ones are escaped.
+    let ass = converted("srt_an8.srt", Format::Srt, Format::Ass);
+    assert!(ass.contains(",,\\{not a tag\\} literal\n"), "{ass}");
+}
+
+// ---------------------------------------------------------------------------
+// Item 3 (2026-12 plan): WebVTT entities and markup.
+//
+// The expected SRT text matches what ffmpeg's WebVTT -> SRT conversion writes
+// for the same cues: entities decoded, voice/class spans and inline
+// timestamps removed.
+// ---------------------------------------------------------------------------
+
+const VTT_MARKUP: &str = "WEBVTT\n\n\
+    00:00:01.000 --> 00:00:02.000\n\
+    Olá &amp; bem-vindo\n<c.yellow>amarelo</c> &lt;tag&gt;\n\n\
+    00:00:03.000 --> 00:00:04.000\n\
+    <v.loud Roger Bingham>Karaoke <00:00:03.500>palavra seguinte</v>\n\n\
+    00:00:05.000 --> 00:00:06.000\n\
+    a&nbsp;b &#233; &#xE9; &lrm;x &bogus; R&D\n";
+
+fn vtt_markup() -> Subtitle {
+    Subtitle::decode(VTT_MARKUP.as_bytes(), Format::Vtt).unwrap()
+}
+
+#[test]
+fn vtt_entities_are_decoded_for_srt() {
+    let srt = encoded(&convert::convert(&vtt_markup(), Format::Srt).unwrap());
+    assert!(srt.contains("00:00:02,000\nOlá & bem-vindo\namarelo <tag>\n"), "{srt}");
+    // `&nbsp;` is U+00A0, `&#233;` and `&#xE9;` are `é`, `&lrm;` is U+200E;
+    // an unknown reference and a bare `&` stay literal.
+    assert!(srt.contains("\na\u{a0}b é é \u{200e}x &bogus; R&D\n"), "{srt}");
+}
+
+#[test]
+fn vtt_voice_becomes_ass_name() {
+    let ass = encoded(&convert::convert(&vtt_markup(), Format::Ass).unwrap());
+    assert!(
+        ass.contains("Dialogue: 0,00:00:03.00,00:00:04.00,Default,Roger Bingham,0,0,0,,Karaoke palavra seguinte\n"),
+        "{ass}"
+    );
+    // Neither the class span nor its closing tag leave colour overrides.
+    assert!(!ass.contains("\\c&H"), "{ass}");
+    assert!(ass.contains(",,Olá & bem-vindo\\Namarelo <tag>\n"), "{ass}");
+}
+
+#[test]
+fn vtt_inline_timestamps_are_dropped_for_srt() {
+    let srt = encoded(&convert::convert(&vtt_markup(), Format::Srt).unwrap());
+    assert!(srt.contains("00:00:04,000\nKaraoke palavra seguinte\n"), "{srt}");
+    assert!(!srt.contains("<v") && !srt.contains("<00:"), "{srt}");
+}
+
+#[test]
+fn srt_specials_are_escaped_in_vtt() {
+    let srt = Subtitle::decode(
+        b"1\n00:00:01,000 --> 00:00:02,000\na < b & c\n\n2\n00:00:03,000 --> 00:00:04,000\n<i>x</i> > y\n",
+        Format::Srt,
+    )
+    .unwrap();
+    let vtt = encoded(&convert::convert(&srt, Format::Vtt).unwrap());
+    assert!(vtt.contains("00:00:02.000\na &lt; b &amp; c\n"), "{vtt}");
+    assert!(vtt.contains("00:00:04.000\n<i>x</i> &gt; y\n"), "{vtt}");
+    // And the escaped text reads back as the original.
+    let back = Subtitle::decode(vtt.as_bytes(), Format::Vtt).unwrap().plain_cues().unwrap();
+    assert_eq!(back[0].text, "a < b & c");
+    assert_eq!(back[1].text, "<i>x</i> > y");
+}
+
+#[test]
+fn ass_name_becomes_vtt_voice() {
+    let input = "[Script Info]\nScriptType: v4.00+\n\n[Events]\n\
+                 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+                 Dialogue: 0,0:00:01.00,0:00:02.00,Default,Ana,0,0,0,,Oi & tchau\n";
+    let document = Subtitle::decode(input.as_bytes(), Format::Ass).unwrap();
+    let vtt = encoded(&convert::convert(&document, Format::Vtt).unwrap());
+    assert!(vtt.contains("00:00:02.000\n<v Ana>Oi &amp; tchau</v>\n"), "{vtt}");
+}

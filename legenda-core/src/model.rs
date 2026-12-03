@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::ass::{self, AssDocument, AssSection};
-use crate::convert::{ass_from_plain, ass_to_plain_text, plain_to_ass_text};
+use crate::convert::{ass_from_plain, ass_to_plain_text, plain_cue_to_ass_text};
 use crate::encoding;
 use crate::error::{Error, Result};
 use crate::srt::{self, SrtDocument};
@@ -74,8 +74,24 @@ impl Format {
 pub struct PlainCue {
     pub start: Time,
     pub end: Time,
-    /// Neutral markup: SRT/WebVTT-style inline tags.
+    /// Neutral markup: SRT/WebVTT-style inline tags (`<i>`, `<b>`, `<u>`,
+    /// `<font color>`). Literal `<`, `>` and `&` are plain characters here;
+    /// each writer escapes them as its format requires.
     pub text: String,
+    /// Screen position on the numeric keypad (`1`..`9`, `2` = bottom centre),
+    /// from an SRT `{\anN}` tag, an ASS `\anN`/`\aN` override or WebVTT
+    /// `line`/`align` settings. `None` means the format's default position.
+    /// It is structural: writers never emit it as visible text.
+    pub alignment: Option<u8>,
+    /// Speaker from a WebVTT `<v Name>` span or the ASS `Name` field.
+    pub speaker: Option<String>,
+}
+
+impl PlainCue {
+    /// A cue with the default position and no speaker.
+    pub fn new(start: Time, end: Time, text: impl Into<String>) -> Self {
+        Self { start, end, text: text.into(), alignment: None, speaker: None }
+    }
 }
 
 /// A parsed subtitle document in one of the supported formats.
@@ -129,7 +145,7 @@ impl Subtitle {
                 for (target, source) in document.cues.iter_mut().zip(cues) {
                     target.start = source.start;
                     target.end = source.end;
-                    target.text.clone_from(&source.text);
+                    target.text = srt_text(source);
                 }
             }
             Self::Vtt(document) => {
@@ -145,7 +161,7 @@ impl Subtitle {
                         if let Some(next) = source.next() {
                             cue.start = next.start;
                             cue.end = next.end;
-                            cue.text.clone_from(&next.text);
+                            cue.text = vtt_text(next);
                         }
                     }
                 }
@@ -175,7 +191,7 @@ impl Subtitle {
                         if let Some(next) = cursor.next() {
                             set_field(event, start_index, next.start.format_ass());
                             set_field(event, end_index, next.end.format_ass());
-                            set_field(event, text_index, plain_to_ass_text(&next.text));
+                            set_field(event, text_index, plain_cue_to_ass_text(next));
                         }
                     }
                 }
@@ -184,33 +200,29 @@ impl Subtitle {
         Ok(())
     }
 
+    /// The displayed cues in the format-neutral representation.
+    ///
+    /// SRT `{\anN}` tags, ASS `\anN`/`\aN` overrides and WebVTT `line`/`align`
+    /// settings become [`PlainCue::alignment`]; WebVTT `<v>` voices and the
+    /// ASS `Name` field become [`PlainCue::speaker`]. WebVTT character
+    /// references are decoded and WebVTT-only spans dropped (see
+    /// [`vtt::to_plain_text`]).
     pub fn plain_cues(&self) -> Result<Vec<PlainCue>> {
         Ok(match self {
-            Self::Srt(document) => document
-                .cues
-                .iter()
-                .map(|cue| PlainCue { start: cue.start, end: cue.end, text: cue.text.clone() })
-                .collect(),
+            Self::Srt(document) => document.cues.iter().map(srt_plain).collect(),
             Self::Vtt(document) => document
                 .blocks
                 .iter()
                 .filter_map(|block| match block {
-                    VttBlock::Cue(cue) => Some(cue),
+                    VttBlock::Cue(cue) => Some(vtt_plain(cue)),
                     VttBlock::Raw(_) => None,
                 })
-                .map(|cue| PlainCue { start: cue.start, end: cue.end, text: cue.text.clone() })
                 .collect(),
-            Self::Ass(document) => {
-                let mut cues = Vec::new();
-                for (format, event) in document.dialogues() {
-                    cues.push(PlainCue {
-                        start: event.start(format)?,
-                        end: event.end(format)?,
-                        text: ass_to_plain_text(event.text(format)?),
-                    });
-                }
-                cues
-            }
+            Self::Ass(document) => document
+                .dialogues()
+                .into_iter()
+                .map(|(format, event)| ass_plain(format, event))
+                .collect::<Result<_>>()?,
         })
     }
 
@@ -324,15 +336,27 @@ impl Subtitle {
     /// text is blank is removed. Everything that is not cue text (styles,
     /// headers, comments, ids, settings) is always kept.
     pub fn edit_text(&mut self, mut f: impl FnMut(&str) -> String) -> Result<()> {
+        // Applies `f` to one cue. `None` keeps the cue untouched, `Some(None)`
+        // removes it and `Some(Some(cue))` replaces its text.
+        let mut edit = |plain: PlainCue| -> Option<Option<PlainCue>> {
+            let updated = f(&plain.text);
+            if updated == plain.text {
+                None
+            } else if updated.trim().is_empty() {
+                Some(None)
+            } else {
+                Some(Some(PlainCue { text: updated, ..plain }))
+            }
+        };
         match self {
             Self::Srt(document) => {
-                document.cues.retain_mut(|cue| {
-                    let updated = f(&cue.text);
-                    if updated == cue.text {
-                        return true;
+                document.cues.retain_mut(|cue| match edit(srt_plain(cue)) {
+                    None => true,
+                    Some(None) => false,
+                    Some(Some(plain)) => {
+                        cue.text = srt_text(&plain);
+                        true
                     }
-                    cue.text = updated;
-                    !cue.text.trim().is_empty()
                 });
             }
             Self::Vtt(document) => {
@@ -340,12 +364,14 @@ impl Subtitle {
                     let VttBlock::Cue(cue) = block else {
                         return true;
                     };
-                    let updated = f(&cue.text);
-                    if updated == cue.text {
-                        return true;
+                    match edit(vtt_plain(cue)) {
+                        None => true,
+                        Some(None) => false,
+                        Some(Some(plain)) => {
+                            cue.text = vtt_text(&plain);
+                            true
+                        }
                     }
-                    cue.text = updated;
-                    !cue.text.trim().is_empty()
                 });
             }
             Self::Ass(document) => {
@@ -354,19 +380,22 @@ impl Subtitle {
                         if !event.kind.eq_ignore_ascii_case("Dialogue") {
                             return true;
                         }
-                        let Ok(raw) = event.text(format) else {
+                        let Ok(plain) = ass_plain(format, event) else {
                             return true;
                         };
-                        let plain = ass_to_plain_text(raw);
-                        let updated = f(&plain);
-                        if updated == plain {
-                            return true;
+                        match edit(plain) {
+                            None => true,
+                            Some(None) => false,
+                            Some(Some(plain)) => {
+                                set_named_field(
+                                    event,
+                                    format,
+                                    "Text",
+                                    plain_cue_to_ass_text(&plain),
+                                );
+                                true
+                            }
                         }
-                        if updated.trim().is_empty() {
-                            return false;
-                        }
-                        set_named_field(event, format, "Text", plain_to_ass_text(&updated));
-                        true
                     });
                 }
             }
@@ -417,10 +446,10 @@ impl Subtitle {
                     .iter()
                     .enumerate()
                     .map(|(position, cue)| crate::srt::SrtCue {
-                        index: position as u32 + 1,
+                        index: u32::try_from(position + 1).unwrap_or(u32::MAX),
                         start: cue.start,
                         end: cue.end,
-                        text: cue.text.clone(),
+                        text: srt_text(cue),
                     })
                     .collect(),
             }),
@@ -433,8 +462,8 @@ impl Subtitle {
                             id: None,
                             start: cue.start,
                             end: cue.end,
-                            settings: String::new(),
-                            text: cue.text.clone(),
+                            settings: vtt::settings_from_alignment(cue.alignment),
+                            text: vtt_text(cue),
                         })
                     })
                     .collect(),
@@ -442,6 +471,48 @@ impl Subtitle {
             Format::Ass => Self::Ass(ass_from_plain(cues)),
         })
     }
+}
+
+fn srt_plain(cue: &srt::SrtCue) -> PlainCue {
+    let (text, alignment) = srt::split_alignment(&cue.text);
+    PlainCue { start: cue.start, end: cue.end, text, alignment, speaker: None }
+}
+
+fn vtt_plain(cue: &VttCue) -> PlainCue {
+    let (text, speaker) = vtt::to_plain_text(&cue.text);
+    PlainCue {
+        start: cue.start,
+        end: cue.end,
+        text,
+        alignment: vtt::alignment_from_settings(&cue.settings),
+        speaker,
+    }
+}
+
+fn ass_plain(format: &[String], event: &crate::ass::AssEvent) -> Result<PlainCue> {
+    let raw = event.text(format)?;
+    Ok(PlainCue {
+        start: event.start(format)?,
+        end: event.end(format)?,
+        text: ass_to_plain_text(raw),
+        alignment: ass::alignment_from_text(raw),
+        speaker: event
+            .field(format, "Name")
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned),
+    })
+}
+
+/// SRT cue text: the neutral text with its `{\anN}` tag. SRT has no
+/// speaker field, so a speaker is dropped.
+fn srt_text(cue: &PlainCue) -> String {
+    srt::with_alignment(&cue.text, cue.alignment)
+}
+
+/// WebVTT cue text: escaped neutral text in a `<v>` span for a speaker.
+fn vtt_text(cue: &PlainCue) -> String {
+    vtt::with_voice(&vtt::from_plain_text(&cue.text), cue.speaker.as_deref())
 }
 
 fn check_count(expected: usize, actual: usize) -> Result<()> {

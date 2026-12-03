@@ -150,7 +150,9 @@ fixture_tests! {
     vtt_cue_ids_vtt: { file: "vtt_cue_ids.vtt", format: Vtt, encoding: Utf8, cues: 2, start: 1000, end: 2000, text: "Primeira" };
     vtt_empty_cues_vtt: { file: "vtt_empty_cues.vtt", format: Vtt, encoding: Utf8, cues: 2, start: 1000, end: 2000, text: "" };
     vtt_unicode_emoji_vtt: { file: "vtt_unicode_emoji.vtt", format: Vtt, encoding: Utf8, cues: 1, start: 1000, end: 2000, text: "Olá, 🌍 😊" };
-    vtt_voice_tags_vtt: { file: "vtt_voice_tags.vtt", format: Vtt, encoding: Utf8, cues: 2, start: 1000, end: 2000, text: "<v Ana>Olá!</v>" };
+    // Item 3 (2026-12 plan): the <v Ana> voice is the cue's speaker, not text;
+    // it used to leak into SRT/ASS output as literal markup.
+    vtt_voice_tags_vtt: { file: "vtt_voice_tags.vtt", format: Vtt, encoding: Utf8, cues: 2, start: 1000, end: 2000, text: "Olá!" };
     vtt_header_metadata_vtt: { file: "vtt_header_metadata.vtt", format: Vtt, encoding: Utf8, cues: 1, start: 1000, end: 2000, text: "Com cabeçalho" };
     vtt_no_final_newline_vtt: { file: "vtt_no_final_newline.vtt", format: Vtt, encoding: Utf8, cues: 1, start: 1000, end: 2000, text: "Sem newline final" };
     vtt_overlapping_vtt: { file: "vtt_overlapping.vtt", format: Vtt, encoding: Utf8, cues: 2, start: 1000, end: 3000, text: "Sobreposta" };
@@ -244,11 +246,7 @@ proptest! {
     /// exact for all three formats.
     #[test]
     fn srt_generated_round_trip(start in 0i64..100_000, duration in 1i64..10_000, word in prop::sample::select(vec!["Olá", "mundo", "coração", "🌍", "casa"])) {
-        let cues = vec![PlainCue {
-            start: Time::from_millis(start * 10),
-            end: Time::from_millis((start + duration) * 10),
-            text: word.to_owned(),
-        }];
+        let cues = vec![PlainCue::new(Time::from_millis(start * 10), Time::from_millis((start + duration) * 10), word.to_owned())];
         let document = Subtitle::from_plain(Format::Srt, &cues).unwrap();
         let bytes = document.encode().unwrap();
         prop_assert_eq!(Subtitle::decode(&bytes, Format::Srt).unwrap(), document);
@@ -256,11 +254,7 @@ proptest! {
 
     #[test]
     fn vtt_generated_round_trip(start in 0i64..100_000, duration in 1i64..10_000, word in prop::sample::select(vec!["Olá", "mundo", "coração", "🌍", "casa"])) {
-        let cues = vec![PlainCue {
-            start: Time::from_millis(start * 10),
-            end: Time::from_millis((start + duration) * 10),
-            text: word.to_owned(),
-        }];
+        let cues = vec![PlainCue::new(Time::from_millis(start * 10), Time::from_millis((start + duration) * 10), word.to_owned())];
         let document = Subtitle::from_plain(Format::Vtt, &cues).unwrap();
         let bytes = document.encode().unwrap();
         prop_assert_eq!(Subtitle::decode(&bytes, Format::Vtt).unwrap(), document);
@@ -268,11 +262,7 @@ proptest! {
 
     #[test]
     fn ass_generated_round_trip(start in 0i64..100_000, duration in 1i64..10_000, word in prop::sample::select(vec!["Olá", "mundo", "coração", "🌍", "casa"])) {
-        let cues = vec![PlainCue {
-            start: Time::from_millis(start * 10),
-            end: Time::from_millis((start + duration) * 10),
-            text: word.to_owned(),
-        }];
+        let cues = vec![PlainCue::new(Time::from_millis(start * 10), Time::from_millis((start + duration) * 10), word.to_owned())];
         let document = Subtitle::from_plain(Format::Ass, &cues).unwrap();
         let bytes = document.encode().unwrap();
         prop_assert_eq!(Subtitle::decode(&bytes, Format::Ass).unwrap(), document);

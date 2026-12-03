@@ -218,6 +218,41 @@ impl AssDocument {
     }
 }
 
+/// The numpad position (`1`..`9`) set by the first `\anN` or legacy SSA
+/// `\aN` override in ASS dialogue text, if any.
+///
+/// Legacy `\aN` codes count 1-3 for the bottom row, add 4 for the top row and
+/// 8 for the middle row (`\a5` = top left, `\a10` = middle centre); they are
+/// mapped to the numpad layout `\an` uses.
+pub fn alignment_from_text(text: &str) -> Option<u8> {
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let after = &rest[open + 1..];
+        let close = after.find('}')?;
+        for tag in after[..close].split('\\').map(str::trim) {
+            if let Some(value) = tag.strip_prefix("an") {
+                if let Ok(position @ 1..=9) = value.parse::<u8>() {
+                    return Some(position);
+                }
+            } else if let Some(value) = tag.strip_prefix('a') {
+                if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+                    let legacy = match value.parse::<u8>() {
+                        Ok(code @ 1..=3) => Some(code),
+                        Ok(code @ 5..=7) => Some(code + 2),
+                        Ok(code @ 9..=11) => Some(code - 5),
+                        _ => None,
+                    };
+                    if legacy.is_some() {
+                        return legacy;
+                    }
+                }
+            }
+        }
+        rest = &after[close + 1..];
+    }
+    None
+}
+
 pub fn parse(input: &str) -> Result<AssDocument> {
     let normalised = normalize_newlines(input);
     let mut sections = Vec::new();

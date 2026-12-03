@@ -93,6 +93,235 @@ fn parse_block(lines: &[String]) -> Result<VttBlock> {
     }))
 }
 
+/// Decodes WebVTT character references in cue text: the named references
+/// `&amp;`, `&lt;`, `&gt;`, `&lrm;`, `&rlm;` and `&nbsp;`, and numeric
+/// `&#NN;` / `&#xHH;` references. Anything else, including a bare `&`, is
+/// kept literally, as a WebVTT parser does.
+pub fn decode_entities(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(ampersand) = rest.find('&') {
+        output.push_str(&rest[..ampersand]);
+        let after = &rest[ampersand + 1..];
+        let decoded = after.find(';').filter(|&end| end <= 10).and_then(|end| {
+            let name = &after[..end];
+            let character = match name {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "lrm" => Some('\u{200e}'),
+                "rlm" => Some('\u{200f}'),
+                "nbsp" => Some('\u{a0}'),
+                _ => {
+                    let number = name.strip_prefix('#')?;
+                    let value = match number.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                        None => number.parse::<u32>().ok()?,
+                    };
+                    char::from_u32(value)
+                }
+            };
+            character.map(|character| (character, end))
+        });
+        match decoded {
+            Some((character, end)) => {
+                output.push(character);
+                rest = &after[end + 1..];
+            }
+            None => {
+                output.push('&');
+                rest = after;
+            }
+        }
+    }
+    output.push_str(rest);
+    output
+}
+
+/// Converts WebVTT cue text into neutral markup.
+///
+/// Returns the text and the speaker of the first `<v Name>` span. `<i>`,
+/// `<b>` and `<u>` (with or without classes) become neutral tags and
+/// SRT-style `<font>` tags are kept; `<v>`,
+/// `<c>`, `<lang>`, `<ruby>`/`<rt>` and inline timestamps are dropped, as
+/// they have no SRT/ASS equivalent; character references are decoded.
+pub fn to_plain_text(text: &str) -> (String, Option<String>) {
+    let mut output = String::with_capacity(text.len());
+    let mut speaker = None;
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        output.push_str(&decode_entities(&rest[..open]));
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('>') else {
+            // An unterminated tag runs to the end of the cue and is ignored.
+            return (output, speaker);
+        };
+        let inner = &after[..close];
+        rest = &after[close + 1..];
+        if inline_timestamp(inner).is_some() {
+            continue;
+        }
+        let (closing, body) = match inner.strip_prefix('/') {
+            Some(body) => (true, body),
+            None => (false, inner),
+        };
+        let name_end = body.find(|character: char| character == '.' || character.is_whitespace());
+        let name = body[..name_end.unwrap_or(body.len())].to_ascii_lowercase();
+        match name.as_str() {
+            "i" | "b" | "u" => {
+                output.push('<');
+                if closing {
+                    output.push('/');
+                }
+                output.push_str(&name);
+                output.push('>');
+            }
+            // SRT-style colour tags written by `from_plain_text`.
+            "font" => {
+                output.push('<');
+                output.push_str(inner);
+                output.push('>');
+            }
+            "v" if !closing && speaker.is_none() => {
+                // `<v.loud Roger Bingham>`: the annotation follows the first
+                // whitespace, after any classes.
+                let annotation = body
+                    .find(char::is_whitespace)
+                    .map(|position| decode_entities(body[position..].trim()))
+                    .filter(|name| !name.is_empty());
+                speaker = annotation;
+            }
+            _ => {}
+        }
+    }
+    output.push_str(&decode_entities(rest));
+    (output, speaker)
+}
+
+/// Converts neutral markup into WebVTT cue text.
+///
+/// `<i>`, `<b>`, `<u>` and SRT-style `<font>` tags are kept, and every other
+/// `&`, `<` and `>` is escaped as the WebVTT spec requires for literal text.
+pub fn from_plain_text(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(position) = rest.find(['&', '<', '>']) {
+        output.push_str(&rest[..position]);
+        let character = rest.as_bytes()[position];
+        let after = &rest[position + 1..];
+        if character == b'<' {
+            if let Some(close) = after.find('>') {
+                let tag = after[..close].trim().to_ascii_lowercase();
+                let name = tag.split_whitespace().next().unwrap_or_default();
+                match name {
+                    "i" | "b" | "u" | "/i" | "/b" | "/u" => {
+                        output.push('<');
+                        output.push_str(name);
+                        output.push('>');
+                        rest = &after[close + 1..];
+                        continue;
+                    }
+                    // Not WebVTT markup, but kept so that colours survive a
+                    // round trip through WebVTT; a WebVTT parser ignores an
+                    // unknown tag and still shows its text.
+                    "font" | "/font" => {
+                        output.push('<');
+                        output.push_str(&after[..close]);
+                        output.push('>');
+                        rest = &after[close + 1..];
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        output.push_str(match character {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            _ => "&gt;",
+        });
+        rest = after;
+    }
+    output.push_str(rest);
+    output
+}
+
+/// Wraps WebVTT cue text in a `<v Name>` voice span when there is a speaker.
+pub fn with_voice(text: &str, speaker: Option<&str>) -> String {
+    match speaker {
+        Some(name) if !name.trim().is_empty() => {
+            format!("<v {}>{text}</v>", from_plain_text(name.trim()))
+        }
+        _ => text.to_owned(),
+    }
+}
+
+/// The numpad position (`1`..`9`) described by WebVTT cue settings, or `None`
+/// for the default bottom-centre position.
+///
+/// `line:N` with `N >= 0` counts lines from the top and `N < 0` from the
+/// bottom; `line:P%` puts the cue in the top (`P < 34`), middle (`P <= 66`)
+/// or bottom third. `align:start`/`left` and `align:end`/`right` select the
+/// left and right columns.
+pub fn alignment_from_settings(settings: &str) -> Option<u8> {
+    let mut row = 0u8; // 0 bottom, 1 middle, 2 top
+    let mut column = 1u8; // 0 left, 1 centre, 2 right
+    for setting in settings.split_whitespace() {
+        let Some((name, value)) = setting.split_once(':') else {
+            continue;
+        };
+        match name {
+            "line" => {
+                let value = value.split(',').next().unwrap_or_default();
+                if let Some(percent) = value.strip_suffix('%') {
+                    if let Ok(percent) = percent.parse::<f64>() {
+                        row = if percent < 34.0 {
+                            2
+                        } else if percent <= 66.0 {
+                            1
+                        } else {
+                            0
+                        };
+                    }
+                } else if let Ok(line) = value.parse::<i64>() {
+                    row = if line >= 0 { 2 } else { 0 };
+                }
+            }
+            "align" => {
+                column = match value {
+                    "start" | "left" => 0,
+                    "end" | "right" => 2,
+                    _ => 1,
+                };
+            }
+            _ => {}
+        }
+    }
+    let position = 1 + column + 3 * row;
+    (position != 2).then_some(position)
+}
+
+/// WebVTT cue settings for a numpad position: 7/8/9 become `line:0`, 4/5/6
+/// `line:50%`, 1/4/7 `align:start` and 3/6/9 `align:end`; the bottom row
+/// keeps the default line.
+pub fn settings_from_alignment(alignment: Option<u8>) -> String {
+    let Some(position @ 1..=9) = alignment else {
+        return String::new();
+    };
+    let mut settings = Vec::new();
+    match position {
+        7..=9 => settings.push("line:0"),
+        4..=6 => settings.push("line:50%"),
+        _ => {}
+    }
+    match position % 3 {
+        1 => settings.push("align:start"),
+        0 => settings.push("align:end"),
+        _ => {}
+    }
+    settings.join(" ")
+}
+
 /// Whether `inner` (the text between `<` and `>`) is a WebVTT cue timestamp
 /// tag such as `00:00:03.500` or `00:03.500`.
 fn inline_timestamp(inner: &str) -> Option<Time> {

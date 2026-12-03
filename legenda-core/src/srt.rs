@@ -78,6 +78,32 @@ fn parse_timestamp_line(line: &str) -> Result<(Time, Time)> {
     Ok((Time::parse_srt(start_text)?, Time::parse_srt(end_text)?))
 }
 
+/// Splits a leading `{\anN}` position tag (N = 1..9) off SRT cue text.
+///
+/// `{\an8}` at the start of a cue is the de-facto SRT way to move a subtitle
+/// to the top; VLC, mpv and ffmpeg/libass honour it. Any other `{...}` text,
+/// and a tag that is not at the start of the cue, stays literal text.
+pub fn split_alignment(text: &str) -> (String, Option<u8>) {
+    let bytes = text.as_bytes();
+    if bytes.len() >= 6
+        && bytes.starts_with(b"{\\an")
+        && (b'1'..=b'9').contains(&bytes[4])
+        && bytes[5] == b'}'
+    {
+        (text[6..].to_owned(), Some(bytes[4] - b'0'))
+    } else {
+        (text.to_owned(), None)
+    }
+}
+
+/// Prefixes cue text with its `{\anN}` position tag, if any.
+pub fn with_alignment(text: &str, alignment: Option<u8>) -> String {
+    match alignment {
+        Some(position @ 1..=9) => format!("{{\\an{position}}}{text}"),
+        _ => text.to_owned(),
+    }
+}
+
 /// Serialises an SRT document using LF line endings and canonical timestamps.
 pub fn write(document: &SrtDocument) -> String {
     let mut output = String::new();

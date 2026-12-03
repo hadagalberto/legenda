@@ -649,11 +649,7 @@ mod tests {
     use super::*;
 
     fn cue(start: i64, end: i64, text: &str) -> PlainCue {
-        PlainCue {
-            start: Time::from_millis(start),
-            end: Time::from_millis(end),
-            text: text.to_owned(),
-        }
+        PlainCue::new(Time::from_millis(start), Time::from_millis(end), text.to_owned())
     }
 
     #[test]

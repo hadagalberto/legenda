@@ -13,12 +13,26 @@
 //! | `</font>` | `{\c&H00FFFFFF&}` (the default style colour) |
 //! | newline | `\N` |
 //!
+//! Cue position and speaker are structural fields of [`PlainCue`], never text:
+//!
+//! | Field | SRT | ASS | WebVTT |
+//! | --- | --- | --- | --- |
+//! | position 1..9 | leading `{\anN}` | `{\anN}` (reads legacy `\aN`) | `line:0` / `line:50%`, `align:start` / `align:end` |
+//! | speaker | dropped | `Name` field | `<v Name>` span |
+//!
+//! WebVTT character references (`&amp;`, `&lt;`, `&gt;`, `&lrm;`, `&rlm;`,
+//! `&nbsp;`, `&#NN;`) are decoded on read and `&`, `<`, `>` are escaped on
+//! write. In neutral text, `<...>` that is not one of the tags above is a
+//! literal: `a < b` and a decoded `&lt;tag&gt;` stay visible text.
+//!
 //! Known limitations, deliberately documented rather than silently guessed:
 //! ASS positioning/transform overrides (`\pos`, `\move`, `\t`, ...) and style
-//! resets (`\r`) are dropped on conversion to text formats. WebVTT class
-//! markers (`<c.class>`) and voice markers (`<v>`) have no SRT equivalent and
-//! are dropped when converting WebVTT to ASS. Colours are converted exactly
-//! between `#RRGGBB` and ASS's `&HAABBGGRR&`; alpha is always set to opaque.
+//! resets (`\r`) are dropped on conversion to text formats, and an ASS
+//! style's own `Alignment` is not read (only `\an`/`\a` overrides are).
+//! WebVTT class spans (`<c.class>`), `<ruby>`/`<rt>`, `<lang>` and inline
+//! timestamps have no SRT/ASS equivalent and are dropped when converting
+//! from WebVTT. Colours are converted exactly between `#RRGGBB` and ASS's
+//! `&HAABBGGRR&`; alpha is always set to opaque.
 
 use crate::ass::{
     self, AssDocument, AssSection, AssStyle, DEFAULT_EVENT_FORMAT, DEFAULT_STYLE_FORMAT,
@@ -148,8 +162,15 @@ pub fn plain_to_ass_text(text: &str) -> String {
                     (index + 1..characters.len()).find(|&position| characters[position] == '>')
                 {
                     let tag: String = characters[index + 1..end].iter().collect();
-                    output.push_str(&translate_neutral_tag(&tag));
-                    index = end;
+                    match translate_neutral_tag(&tag) {
+                        Some(translated) => {
+                            output.push_str(&translated);
+                            index = end;
+                        }
+                        // Not neutral markup: a literal `<`, as in `a < b`
+                        // or a decoded WebVTT `&lt;tag&gt;`.
+                        None => output.push('<'),
+                    }
                 } else {
                     output.push('<');
                 }
@@ -161,22 +182,36 @@ pub fn plain_to_ass_text(text: &str) -> String {
     output
 }
 
-fn translate_neutral_tag(tag: &str) -> String {
+/// Translates one neutral tag (the text between `<` and `>`). Returns `None`
+/// for text that is not neutral markup, which the caller keeps literally.
+fn translate_neutral_tag(tag: &str) -> Option<String> {
     let lowered = tag.trim().to_ascii_lowercase();
-    match lowered.as_str() {
+    let translated = match lowered.as_str() {
         "i" => "{\\i1}".to_owned(),
         "/i" => "{\\i0}".to_owned(),
         "b" => "{\\b1}".to_owned(),
         "/b" => "{\\b0}".to_owned(),
         "u" => "{\\u1}".to_owned(),
         "/u" => "{\\u0}".to_owned(),
-        "br" | "/br" => "\\N".to_owned(),
-        "/font" | "/c" => "{\\c&H00FFFFFF&}".to_owned(),
-        "c" => String::new(),
-        _ => match font_colour(&lowered) {
+        "br" | "br/" | "/br" => "\\N".to_owned(),
+        "/font" => "{\\c&H00FFFFFF&}".to_owned(),
+        // A `<font>` without a usable colour (face, size) has no ASS mapping.
+        _ if lowered.starts_with("font") => match font_colour(&lowered) {
             Some(colour) => format!("{{\\c&H00{colour}&}}"),
             None => String::new(),
         },
+        _ => return None,
+    };
+    Some(translated)
+}
+
+/// ASS dialogue text for a neutral cue: an `{\anN}` override for a cue with
+/// a position, followed by the translated text.
+pub fn plain_cue_to_ass_text(cue: &PlainCue) -> String {
+    let text = plain_to_ass_text(&cue.text);
+    match cue.alignment {
+        Some(position @ 1..=9) => format!("{{\\an{position}}}{text}"),
+        _ => text,
     }
 }
 
@@ -212,12 +247,14 @@ pub fn ass_from_plain(cues: &[PlainCue]) -> AssDocument {
                 cue.start.format_ass(),
                 cue.end.format_ass(),
                 "Default".to_owned(),
-                String::new(),
+                // Fields are comma-separated; a comma in a name would shift
+                // every following field, so it is written as `;`.
+                cue.speaker.as_deref().unwrap_or_default().replace(',', ";"),
                 "0".to_owned(),
                 "0".to_owned(),
                 "0".to_owned(),
                 String::new(),
-                plain_to_ass_text(&cue.text),
+                plain_cue_to_ass_text(cue),
             ],
         });
     }
@@ -293,11 +330,11 @@ mod tests {
 
     #[test]
     fn ass_document_is_built_from_neutral_cues() {
-        let cues = vec![PlainCue {
-            start: Time::from_millis(1_000),
-            end: Time::from_millis(2_000),
-            text: "<i>Olá</i>".to_owned(),
-        }];
+        let cues = vec![PlainCue::new(
+            Time::from_millis(1_000),
+            Time::from_millis(2_000),
+            "<i>Olá</i>".to_owned(),
+        )];
         let document = ass_from_plain(&cues);
         let written = ass::write(&document).unwrap();
         assert!(

@@ -14,4 +14,4 @@ Style: Default,Arial,20,&H00FFFFFF&,&H000000FF&,&H00000000&,&H80000000&,0,0,0,0,
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,00:00:01.00,00:00:03.50,Default,,0,0,0,,Primeira linha\NSegunda linha
-Dialogue: 0,00:00:04.00,00:00:05.00,Default,,0,0,0,,Olá!
+Dialogue: 0,00:00:04.00,00:00:05.00,Default,João,0,0,0,,{\an3}Olá!
