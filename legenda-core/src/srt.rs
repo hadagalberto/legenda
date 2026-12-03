@@ -1,10 +1,8 @@
 //! Tolerant SubRip parser and strict writer.
 
 use crate::error::{parse_error, Result};
-use crate::model::ParseOptions;
-use crate::text_util::{clean_lines, normalize_newlines, split_blocks_with_lines};
+use crate::text_util::{clean_lines, normalize_newlines, split_blocks};
 use crate::time::Time;
-use crate::warnings;
 
 /// A single SRT cue. The index is always present: the tolerant parser assigns
 /// sequential numbers to cues whose index was omitted in the source file.
