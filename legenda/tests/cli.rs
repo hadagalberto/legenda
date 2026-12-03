@@ -35,7 +35,9 @@ fn convert_srt_to_ass_translates_style_and_writes_valid_ass() {
     let text = std::fs::read_to_string(&output).unwrap();
     assert!(text.contains("[Script Info]"));
     assert!(text.contains("[V4+ Styles]"));
-    assert!(text.contains("Dialogue: 0,00:00:01.00,00:00:02.00,Default,,0,0,0,,{\\i1}Olá{\\i0}"));
+    // 2026-12 review follow-up: ASS times use a single-digit hour (SSA v4.00+
+    // spec, Aegisub, ffmpeg), so 1 s is `0:00:01.00`, not `00:00:01.00`.
+    assert!(text.contains("Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\i1}Olá{\\i0}"));
     let reparsed = Subtitle::decode(text.as_bytes(), Format::Ass).unwrap();
     assert_eq!(reparsed.plain_cues().unwrap()[0].text, "<i>Olá</i>");
 }

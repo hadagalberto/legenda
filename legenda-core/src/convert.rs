@@ -337,8 +337,9 @@ mod tests {
         )];
         let document = ass_from_plain(&cues);
         let written = ass::write(&document).unwrap();
+        // 2026-12 review follow-up: single-digit ASS hour (SSA spec, Aegisub, ffmpeg).
         assert!(
-            written.contains("Dialogue: 0,00:00:01.00,00:00:02.00,Default,,0,0,0,,{\\i1}Olá{\\i0}")
+            written.contains("Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\i1}Olá{\\i0}")
         );
         assert_eq!(ass::parse(&written).unwrap(), document);
     }

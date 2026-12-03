@@ -236,7 +236,8 @@ fn every_writer_formats_negative_time_as_zero() {
     let negative = Time::from_millis(-5_000);
     assert_eq!(negative.format_srt(), "00:00:00,000");
     assert_eq!(negative.format_vtt(), "00:00:00.000");
-    assert_eq!(negative.format_ass(), "00:00:00.00");
+    // 2026-12 review follow-up: single-digit ASS hour (SSA spec, Aegisub, ffmpeg).
+    assert_eq!(negative.format_ass(), "0:00:00.00");
 }
 
 // ---------------------------------------------------------------------------
@@ -402,4 +403,84 @@ fn reflow_prefers_breaking_after_comma() {
         ]
     );
     assert!(lines[0].ends_with("percebeu,"));
+}
+
+// ---------------------------------------------------------------------------
+// 2026-12 review follow-up: the ASS hour has a single digit
+// ---------------------------------------------------------------------------
+//
+// Oracles, none computed by legenda:
+// - SSA v4.00+ specification, [Events] "Start"/"End": "Hrs:Mins:Secs:hundredths"
+//   written as `0:00:00:00`, one hour digit.
+// - Aegisub `AssTime::GetAssFormatted` writes `H:MM:SS.cc` with one hour digit.
+// - FFmpeg (`ffmpeg -i in.srt out.ass`) turns the SRT cue
+//   `00:00:01,000 --> 00:00:02,500` / `Oi` into the line written below.
+// - libass reads event times with `%d:%d:%d.%d`, so both `0:` and `00:` parse.
+
+const ONE_CUE_SRT: &str = "1\n00:00:01,000 --> 00:00:02,500\nOi\n";
+
+#[test]
+fn ass_writer_uses_a_single_digit_hour_like_ffmpeg() {
+    use legenda_core::{convert, Format, Subtitle};
+    let srt = Subtitle::decode(ONE_CUE_SRT.as_bytes(), Format::Srt).unwrap();
+    let ass = convert::convert(&srt, Format::Ass).unwrap();
+    let text = String::from_utf8(ass.encode().unwrap()).unwrap();
+    // Copied from FFmpeg's output for the same input.
+    assert!(text.contains("\nDialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,Oi\n"), "{text}");
+    assert!(!text.contains("00:00:01.00"), "{text}");
+}
+
+#[test]
+fn ass_hour_is_unpadded_and_keeps_every_digit_past_nine_hours() {
+    // H:MM:SS.cc written out by hand.
+    assert_eq!(Time::from_millis(0).format_ass(), "0:00:00.00");
+    assert_eq!(Time::from_hms_millis(9, 59, 59, 990).unwrap().format_ass(), "9:59:59.99");
+    // Ten hours does not fit one digit. Aegisub and FFmpeg clamp to
+    // 9:59:59.99; legenda keeps the real time, which libass reads (`%d`).
+    assert_eq!(Time::from_hms_millis(10, 0, 0, 0).unwrap().format_ass(), "10:00:00.00");
+    assert_eq!(Time::from_hms_millis(12, 34, 56, 780).unwrap().format_ass(), "12:34:56.78");
+}
+
+#[test]
+fn ass_parser_accepts_padded_and_unpadded_hours() {
+    let one_second = Time::from_millis(1_000);
+    assert_eq!(Time::parse_ass("0:00:01.00").unwrap(), one_second);
+    assert_eq!(Time::parse_ass("00:00:01.00").unwrap(), one_second);
+    // 10 h = 10 * 3_600_000 ms.
+    assert_eq!(Time::parse_ass("10:00:00.00").unwrap(), Time::from_millis(36_000_000));
+}
+
+fn ass_with_times(start: &str, end: &str) -> String {
+    format!(
+        "[Script Info]\nScriptType: v4.00+\n\n[Events]\n\
+         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+         Dialogue: 0,{start},{end},Default,,0,0,0,,Oi\n"
+    )
+}
+
+#[test]
+fn shifting_an_ass_file_keeps_its_hour_style() {
+    use legenda_core::{Format, Subtitle};
+    // A file written with zero-padded hours (some tools do this) keeps them
+    // after an in-place edit; an unpadded file stays unpadded. +1 s each.
+    for (start, end, shifted_start, shifted_end) in [
+        ("00:00:01.00", "00:00:02.00", "00:00:02.00", "00:00:03.00"),
+        ("0:00:01.00", "0:00:02.00", "0:00:02.00", "0:00:03.00"),
+    ] {
+        let input = ass_with_times(start, end);
+        let mut document = Subtitle::decode(input.as_bytes(), Format::Ass).unwrap();
+        ops::shift_document(&mut document, Time::from_millis(1_000)).unwrap();
+        let written = String::from_utf8(document.encode().unwrap()).unwrap();
+        assert_eq!(written, ass_with_times(shifted_start, shifted_end));
+    }
+}
+
+#[test]
+fn replacing_ass_cues_keeps_a_zero_padded_hour() {
+    use legenda_core::{Format, Subtitle};
+    let input = ass_with_times("00:00:01.00", "00:00:02.00");
+    let mut document = Subtitle::decode(input.as_bytes(), Format::Ass).unwrap();
+    document.replace_plain_cues(&[cue(3_000, 4_500, "Oi")]).unwrap();
+    let written = String::from_utf8(document.encode().unwrap()).unwrap();
+    assert_eq!(written, ass_with_times("00:00:03.00", "00:00:04.50"));
 }

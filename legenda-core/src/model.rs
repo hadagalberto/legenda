@@ -214,8 +214,12 @@ impl Subtitle {
                             continue;
                         }
                         if let Some(next) = cursor.next() {
-                            set_field(event, start_index, next.start.format_ass());
-                            set_field(event, end_index, next.end.format_ass());
+                            let start = event.values.get(start_index).map_or("", String::as_str);
+                            let start = ass_time_like(start, next.start);
+                            let end = event.values.get(end_index).map_or("", String::as_str);
+                            let end = ass_time_like(end, next.end);
+                            set_field(event, start_index, start);
+                            set_field(event, end_index, end);
                             set_field(event, text_index, plain_cue_to_ass_text(next));
                         }
                     }
@@ -550,19 +554,25 @@ fn check_count(expected: usize, actual: usize) -> Result<()> {
 
 /// Rewrites an ASS time field, keeping the hour style it was written with.
 ///
-/// The ASS spec and Aegisub write an unpadded hour (`0:00:01.00`,
-/// `10:00:00.00`) while the canonical writer pads hours to two digits. An
-/// in-place edit should change only the value, so an unpadded hour stays
-/// unpadded and a zero-padded one (`00:00:01.00`) stays padded.
+/// The ASS spec, Aegisub and the canonical writer use an unpadded hour
+/// (`0:00:01.00`). An in-place edit should change only the value, so a file
+/// that zero-pads its hours (`00:00:01.00`) keeps that style.
 fn replace_time_field(event: &mut crate::ass::AssEvent, format: &[String], name: &str, time: Time) {
-    let mut value = time.format_ass();
-    let original = event.field(format, name).unwrap_or_default().trim();
-    let hour = original.split(':').next().unwrap_or_default();
-    let zero_padded = hour.len() >= 2 && hour.starts_with('0');
-    if !zero_padded && value.starts_with('0') && value.find(':') == Some(2) {
-        value.remove(0);
-    }
+    let original = event.field(format, name).unwrap_or_default();
+    let value = ass_time_like(original, time);
     set_named_field(event, format, name, value);
+}
+
+/// `time` in ASS form (`H:MM:SS.cc`), zero-padded to two hour digits only
+/// when `original` was written that way (`00:00:01.00`).
+fn ass_time_like(original: &str, time: Time) -> String {
+    let mut value = time.format_ass();
+    let hour = original.trim().split(':').next().unwrap_or_default();
+    let zero_padded = hour.len() >= 2 && hour.starts_with('0');
+    if zero_padded && value.find(':') == Some(1) {
+        value.insert(0, '0');
+    }
+    value
 }
 
 fn set_named_field(event: &mut crate::ass::AssEvent, format: &[String], name: &str, value: String) {

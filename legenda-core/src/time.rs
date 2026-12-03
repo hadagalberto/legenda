@@ -265,9 +265,19 @@ impl Time {
         self.format_components('.', 3)
     }
 
-    /// Formats as `H:MM:SS.cc`, the strict ASS/SSA representation.
+    /// Formats as `H:MM:SS.cc`, the ASS/SSA representation: the hour is not
+    /// zero-padded (`0:00:01.00`). The SSA v4.00+ specification gives the
+    /// event times as `0:00:00:00` "Hrs:Mins:Secs:hundredths" with a single
+    /// hour digit; Aegisub (`AssTime::GetAssFormatted`) and FFmpeg's ASS
+    /// muxer write `0:00:01.00`. Both clamp at 9:59:59.99; times of ten hours
+    /// or more are written with their full hour (`10:00:00.00`), which libass
+    /// reads (`%d:%d:%d.%d`), instead of being clamped.
     pub fn format_ass(self) -> String {
-        self.format_components('.', 2)
+        let padded = self.format_components('.', 2);
+        match padded.strip_prefix('0') {
+            Some(rest) if padded.find(':') == Some(2) => rest.to_owned(),
+            _ => padded,
+        }
     }
 
     fn format_components(self, separator: char, fraction_digits: u32) -> String {
@@ -539,7 +549,8 @@ mod tests {
     #[test]
     fn ass_uses_centiseconds() {
         let time = Time::from_hms_millis(0, 1, 2, 300).unwrap();
-        assert_eq!(time.format_ass(), "00:01:02.30");
+        // 2026-12 review follow-up: single-digit ASS hour (SSA spec, Aegisub, ffmpeg).
+        assert_eq!(time.format_ass(), "0:01:02.30");
         assert_eq!(Time::parse_ass(&time.format_ass()).unwrap(), time);
         assert_eq!(Time::parse_ass("0:00:01.5").unwrap(), Time::from_millis(1_500));
     }

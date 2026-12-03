@@ -394,7 +394,8 @@ fn vtt_entities_are_decoded_for_srt() {
 fn vtt_voice_becomes_ass_name() {
     let ass = encoded(&convert::convert(&vtt_markup(), Format::Ass).unwrap());
     assert!(
-        ass.contains("Dialogue: 0,00:00:03.00,00:00:04.00,Default,Roger Bingham,0,0,0,,Karaoke palavra seguinte\n"),
+        // 2026-12 review follow-up: single-digit ASS hour (SSA spec, Aegisub, ffmpeg).
+        ass.contains("Dialogue: 0,0:00:03.00,0:00:04.00,Default,Roger Bingham,0,0,0,,Karaoke palavra seguinte\n"),
         "{ass}"
     );
     // Neither the class span nor its closing tag leave colour overrides.
