@@ -94,7 +94,7 @@ pub fn parse_with(input: &str, options: ParseOptions) -> Result<SrtDocument> {
         }
 
         cues.push(SrtCue {
-            index: index.unwrap_or(cues.len() as u32 + 1),
+            index: index.unwrap_or_else(|| u32::try_from(cues.len() + 1).unwrap_or(u32::MAX)),
             start,
             end,
             text: text_lines.join("\n"),

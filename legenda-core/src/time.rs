@@ -39,7 +39,12 @@ impl Rational {
             return Err(Error::ZeroDenominator);
         }
         let divisor = gcd(num.unsigned_abs(), den);
-        Ok(Self { num: num / divisor as i64, den: den / divisor })
+        // Item 11: the divisor can be 2^63 (num = i64::MIN), which does not
+        // fit in i64; divide in i128 so the sign survives. |num / divisor|
+        // is at most |num|, so the quotient always fits back into i64.
+        let num = i64::try_from(i128::from(num) / i128::from(divisor))
+            .expect("quotient magnitude is at most |num|");
+        Ok(Self { num, den: den / divisor })
     }
 
     /// Creates an integer rational.
@@ -272,7 +277,7 @@ impl Time {
         // Writers must never emit "-00:00:05,000", which our own parser
         // rejects; clamp defensively so every writer stays round-trippable.
         let total = total.max(0);
-        let units = total as u128;
+        let units = u128::from(total.unsigned_abs());
         let fraction_base = 10_u128.pow(fraction_digits);
         let fraction = units % fraction_base;
         let seconds_total = units / fraction_base;
@@ -400,10 +405,43 @@ fn parse_time(input: &str, format: &'static str, fraction_digits: u32) -> Result
     Ok(if fraction_digits == 3 { Time::from_millis(total) } else { Time::from_centis(total) })
 }
 
+/// Converts a rounded `f64` to i64, or None when it is not finite or out of
+/// range. `as i64` would saturate silently (Item 11, 2026-12 plan).
+pub(crate) fn float_to_i64(value: f64) -> Option<i64> {
+    // 2^63 is exactly representable as f64; i64 covers [-2^63, 2^63).
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    if value.is_finite() && (-LIMIT..LIMIT).contains(&value) {
+        #[allow(clippy::cast_possible_truncation)] // range checked above
+        Some(value as i64)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::prop_assert_eq;
+
+    #[test]
+    fn huge_millisecond_values_do_not_wrap() {
+        // Item 11 (2026-12 plan): u64::MAX milliseconds (about 584 million
+        // years) cannot be represented. Every entry point must report an
+        // error or saturate, never wrap into a negative time.
+        let max = u64::MAX;
+        assert!(Time::from_hms_millis(max / 3_600_000, 0, 0, 0).is_err());
+        assert!(Time::from_hms_millis(max, 59, 59, 999).is_err());
+        assert!(Time::parse_srt(&format!("{max}:00:00,000")).is_err());
+        assert!(Time::parse_vtt(&format!("{max}:00:00.000")).is_err());
+        assert!(crate::ops::parse_time(&format!("{max}ms")).is_err());
+        assert!(crate::ops::FrameRate::parse(&format!("{max}/1")).is_err());
+        // The largest representable time stays positive when formatted.
+        let largest = Time::from_millis(i64::MAX);
+        assert!(largest > Time::ZERO);
+        assert!(!largest.format_srt().starts_with('-'));
+        // Reducing by a divisor of 2^63 must keep the sign: -2^63 / 2^63 = -1.
+        assert_eq!(Rational::new(i64::MIN, 1 << 63).unwrap(), Rational::from_int(-1));
+    }
 
     #[test]
     fn rationals_are_reduced() {

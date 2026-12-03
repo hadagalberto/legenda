@@ -140,6 +140,9 @@ fn merged(mut intervals: Vec<Interval>) -> Vec<Interval> {
 
 /// Overlap for every offset `k * GRID_MS`, `k` in `-K..=K`, using the
 /// trapezoid decomposition on the grid (times rounded to the grid).
+// Grid indices are bounded by 2 * MAX_OFFSET_MS / GRID_MS + 3, a small
+// constant, and are clamped to >= 0 before every signed-to-unsigned cast.
+#[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn grid_overlaps(reference: &[Interval], target: &[Interval]) -> Vec<i64> {
     let to_grid = |ms: i64| ms.div_euclid(GRID_MS);
     let reach = MAX_OFFSET_MS / GRID_MS;
@@ -201,6 +204,9 @@ fn grid_overlaps(reference: &[Interval], target: &[Interval]) -> Vec<i64> {
 }
 
 /// Finds the ratio and offset that best map `target` onto `reference`.
+// Grid indices are bounded by 2 * MAX_OFFSET_MS / GRID_MS + 3, a small
+// constant, and are clamped to >= 0 before every signed-to-unsigned cast.
+#[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn align(reference: &[Interval], target: &[Interval]) -> Result<Alignment> {
     let reference = merged(reference.to_vec());
     if reference.is_empty() || target.is_empty() {
@@ -302,7 +308,7 @@ pub fn parse_silencedetect(log: &str) -> Vec<Interval> {
         let rest = &line[line.find(key)? + key.len()..];
         let number = rest.split(|c: char| c.is_whitespace() || c == '|').find(|s| !s.is_empty())?;
         let value: f64 = number.parse().ok()?;
-        Some((value * 1_000.0).round() as i64)
+        crate::time::float_to_i64((value * 1_000.0).round())
     };
     let mut duration = None;
     let mut silences = Vec::new();
@@ -342,7 +348,8 @@ fn parse_clock_ms(clock: &str) -> Option<i64> {
     let hours: i64 = parts.next()?.parse().ok()?;
     let minutes: i64 = parts.next()?.parse().ok()?;
     let seconds: f64 = parts.next()?.parse().ok()?;
-    Some((hours * 60 + minutes) * 60_000 + (seconds * 1_000.0).round() as i64)
+    let seconds_ms = crate::time::float_to_i64((seconds * 1_000.0).round())?;
+    hours.checked_mul(60)?.checked_add(minutes)?.checked_mul(60_000)?.checked_add(seconds_ms)
 }
 
 #[cfg(test)]

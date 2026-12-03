@@ -1,7 +1,5 @@
 //! The `legenda` command line interface.
 
-#![deny(warnings)]
-
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
@@ -340,10 +338,10 @@ fn execute() -> Result<i32> {
                 options.page.max_chars = chars;
             }
             if let Some(millis) = pause_ms {
-                options.page.pause_threshold = Time::from_millis(millis as i64);
+                options.page.pause_threshold = Time::from_millis(cli_millis(millis)?);
             }
             if let Some(millis) = page_gap_ms {
-                options.page_gap_threshold = Time::from_millis(millis as i64);
+                options.page_gap_threshold = Time::from_millis(cli_millis(millis)?);
             }
             options.emphasis = emphasis;
             let json = read_text(&input)?;
@@ -486,6 +484,12 @@ fn decode_input(bytes: &[u8], path: &Path, format: Option<&str>) -> Result<(Subt
         None => Format::detect(bytes, path)?,
     };
     Ok((Subtitle::decode_with(bytes, detected, parse_options())?, Target::Native(detected)))
+}
+
+/// Milliseconds from a `u64` option; values above i64::MAX are rejected
+/// instead of wrapping negative (Item 11, 2026-12 plan).
+fn cli_millis(millis: u64) -> Result<i64> {
+    i64::try_from(millis).map_err(|_| Error::ArithmeticOverflow)
 }
 
 fn read_subtitle(path: &Path, format: Option<&str>) -> Result<(Subtitle, Target)> {

@@ -187,7 +187,7 @@ fn parse_ttml_time(input: &str, parameters: &TimeParameters) -> Result<Time> {
         }
         let digits = format!("{whole}{fraction}");
         let numerator: i64 = digits.parse().map_err(|_| invalid())?;
-        Rational::new(numerator, 10u64.pow(fraction.len() as u32))
+        Rational::new(numerator, 10u64.pow(u32::try_from(fraction.len()).map_err(|_| invalid())?))
     };
     if input.contains(':') {
         let parts: Vec<&str> = input.split(':').collect();
@@ -297,7 +297,7 @@ pub fn parse_ttml(text: &str) -> Result<Vec<PlainCue>> {
         let mut parts = multiplier.split_whitespace().map(str::parse::<i64>);
         if let (Some(Ok(num)), Some(Ok(den))) = (parts.next(), parts.next()) {
             if num > 0 && den > 0 {
-                frame_rate = frame_rate.checked_mul(Rational::new(num, den as u64)?)?;
+                frame_rate = frame_rate.checked_mul(Rational::new(num, den.unsigned_abs())?)?;
             }
         }
     }

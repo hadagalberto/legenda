@@ -16,7 +16,7 @@
 //!
 //! The two-frame minimum gap is a `SPEC.md` requirement, not a Netflix value.
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::lint::LintConfig;
 use crate::model::PlainCue;
 use crate::ops::{visible_char_count, FrameRate};
@@ -100,21 +100,21 @@ impl ReflowOptions {
 /// Rounds a time up to the next whole millisecond, so writing to SRT/WebVTT
 /// never shortens a duration or a gap by sub-millisecond rounding.
 pub fn ceil_millis(time: Time) -> Result<Time> {
+    // Item 11: the denominator is a u64 and may exceed i64::MAX, so divide
+    // in i128. The result's magnitude is at most |num| + 1, which fits.
     let millis = time.as_millis();
-    let denominator = millis.den() as i64;
-    let ceiled = if millis.num() >= 0 {
-        (millis.num() + denominator - 1) / denominator
-    } else {
-        millis.num() / denominator
-    };
-    Ok(Time::from_millis(ceiled))
+    let num = i128::from(millis.num());
+    let den = i128::from(millis.den());
+    let ceiled = -(-num).div_euclid(den);
+    Ok(Time::from_millis(i64::try_from(ceiled).map_err(|_| Error::ArithmeticOverflow)?))
 }
 
 /// Rounds a time down to a whole millisecond.
 fn floor_millis(time: Time) -> Time {
     let millis = time.as_millis();
-    let denominator = i64::try_from(millis.den()).unwrap_or(i64::MAX);
-    Time::from_millis(millis.num().div_euclid(denominator))
+    let floored = i128::from(millis.num()).div_euclid(i128::from(millis.den()));
+    // With den >= 1, |floor(num / den)| <= |num|, so it fits back in i64.
+    Time::from_millis(i64::try_from(floored).expect("floor of num/den fits in i64"))
 }
 
 /// A word with the inline markup that belongs immediately before and after it.
@@ -620,7 +620,9 @@ pub fn reflow(cues: &mut Vec<PlainCue>, options: &ReflowOptions) -> Result<()> {
         let duration = cue.end.as_rational().checked_sub(cue.start.as_rational())?;
         let groups_needed = if max_duration > Rational::ZERO && duration > max_duration {
             let ratio = duration.checked_div(max_duration)?;
-            ((ratio.num() + ratio.den() as i64 - 1) / ratio.den() as i64).max(1)
+            // Item 11: ceil(num / den) in i128; den may exceed i64::MAX.
+            let groups = -(-i128::from(ratio.num())).div_euclid(i128::from(ratio.den()));
+            i64::try_from(groups.max(1)).unwrap_or(i64::MAX)
         } else {
             1
         };
@@ -628,7 +630,7 @@ pub fn reflow(cues: &mut Vec<PlainCue>, options: &ReflowOptions) -> Result<()> {
         let pages = page_pieces(tokenize(&cue.text), options.words_per_page);
         let mut lines = Vec::new();
         for page in pages {
-            for chunk in chunk_pieces(page, groups_needed as usize) {
+            for chunk in chunk_pieces(page, usize::try_from(groups_needed).unwrap_or(usize::MAX)) {
                 lines.extend(pack_lines(&chunk, options.max_chars_per_line));
             }
         }
@@ -655,6 +657,21 @@ mod tests {
 
     fn options(preset: Preset) -> ReflowOptions {
         ReflowOptions::new(preset, FrameRate::FPS_24).unwrap()
+    }
+
+    #[test]
+    fn ceil_millis_handles_denominators_above_i64_max() {
+        // Item 11 (2026-12 plan): a millisecond value with a denominator of
+        // 2^63 + 1 (> i64::MAX) used to be cast to a negative i64. By hand:
+        // 1 / (2^63 + 1) s is 1000 / (2^63 + 1) ms, a tiny positive time, so ceil is 1 ms; its
+        // negation ceils to 0 ms.
+        let den = (1_u64 << 63) + 1;
+        let tiny = Time::from_rational_seconds(Rational::new(1, den).unwrap());
+        assert_eq!(ceil_millis(tiny).unwrap(), Time::from_millis(1));
+        assert_eq!(floor_millis(tiny), Time::ZERO);
+        let negative = Time::from_rational_seconds(Rational::new(-1, den).unwrap());
+        assert_eq!(ceil_millis(negative).unwrap(), Time::ZERO);
+        assert_eq!(floor_millis(negative), Time::from_millis(-1));
     }
 
     #[test]

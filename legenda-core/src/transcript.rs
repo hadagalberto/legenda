@@ -342,7 +342,9 @@ fn interpolate_word_timings(
     }
     let weights: Vec<Rational> = raw
         .iter()
-        .map(|word| Rational::from_int(word.text.chars().count().max(1) as i64))
+        .map(|word| {
+            Rational::from_int(i64::try_from(word.text.chars().count().max(1)).unwrap_or(i64::MAX))
+        })
         .collect();
     let total_weight: Rational =
         weights.iter().copied().fold(Rational::ZERO, |sum, weight| sum + weight);
@@ -469,7 +471,7 @@ fn seconds_value(value: Option<&Value>) -> Option<Time> {
     if !number.is_finite() {
         return None;
     }
-    let micros = (number * 1_000_000.0).round() as i64;
+    let micros = crate::time::float_to_i64((number * 1_000_000.0).round())?;
     Some(Time::from_rational_seconds(Rational::new(micros, 1_000_000).ok()?))
 }
 
@@ -500,7 +502,7 @@ fn millis_value(value: Option<&Value>) -> Option<Time> {
     if !number.is_finite() {
         return None;
     }
-    Some(Time::from_millis(number.round() as i64))
+    Some(Time::from_millis(crate::time::float_to_i64(number.round())?))
 }
 
 #[cfg(test)]
@@ -509,6 +511,25 @@ mod tests {
 
     fn raw(text: &str, start: Option<Time>, end: Option<Time>) -> RawWord {
         RawWord { text: text.to_owned(), start, end, score: None }
+    }
+
+    #[test]
+    fn out_of_range_json_times_are_rejected_not_saturated() {
+        // Item 11 (2026-12 plan): 1e300 seconds does not fit in i64
+        // microseconds. `as i64` saturates to i64::MAX, which used to turn
+        // garbage input into a timestamp of ~292,000 years; it must be
+        // treated like any other unreadable time (None).
+        let huge = serde_json::json!(1e300);
+        assert_eq!(seconds_value(Some(&huge)), None);
+        assert_eq!(millis_value(Some(&huge)), None);
+        let negative = serde_json::json!(-1e300);
+        assert_eq!(seconds_value(Some(&negative)), None);
+        assert_eq!(millis_value(Some(&negative)), None);
+        // In-range values are untouched: 1.5 s and 1500 ms.
+        let seconds = serde_json::json!(1.5);
+        assert_eq!(seconds_value(Some(&seconds)), Some(Time::from_millis(1_500)));
+        let millis = serde_json::json!(1500);
+        assert_eq!(millis_value(Some(&millis)), Some(Time::from_millis(1_500)));
     }
 
     #[test]

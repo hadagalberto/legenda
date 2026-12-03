@@ -22,7 +22,7 @@ const POP_MS: i64 = 80;
 /// Gaps below this value between consecutive caption pages are closed by
 /// extending the earlier page to the later page's start. Leaving a 40-60 ms
 /// hole makes the subtitles blink between pages.
-pub const DEFAULT_PAGE_GAP_MS: u64 = 300;
+pub const DEFAULT_PAGE_GAP_MS: i64 = 300;
 
 /// Largest scale reached during the pop-in (115%).
 const POP_SCALE: f64 = 1.15;
@@ -283,7 +283,7 @@ impl KaraokeOptions {
             // Large vertical-shorts captions: 3-4 words per page, then the
             // width-aware layout below splits that into at most two lines.
             page: PageOptions { max_words: 4, ..PageOptions::default() },
-            page_gap_threshold: Time::from_millis(DEFAULT_PAGE_GAP_MS as i64),
+            page_gap_threshold: Time::from_millis(DEFAULT_PAGE_GAP_MS),
         }
     }
 
@@ -773,7 +773,7 @@ mod tests {
             LayoutPage { start: b.start, end: b.end, lines: vec![vec![&b]] },
             LayoutPage { start: c.start, end: c.end, lines: vec![vec![&c]] },
         ];
-        close_page_gaps(&mut layouts, Time::from_millis(DEFAULT_PAGE_GAP_MS as i64));
+        close_page_gaps(&mut layouts, Time::from_millis(DEFAULT_PAGE_GAP_MS));
         assert_eq!(layouts[0].end, Time::from_millis(1_720), "60 ms gap is closed");
         assert_eq!(layouts[1].end, Time::from_millis(2_000), "500 ms gap is left alone");
         assert_eq!(layouts[2].end, Time::from_millis(2_800), "last page is never extended");

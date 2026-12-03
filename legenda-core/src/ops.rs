@@ -44,14 +44,18 @@ impl FrameRate {
             _ => {
                 let body = key.strip_suffix("fps").unwrap_or(&key);
                 if let Some((num, den)) = body.split_once('/') {
-                    match (num.parse::<u64>(), den.parse::<u64>()) {
-                        (Ok(num), Ok(den)) if num > 0 && den > 0 => Ok(Self { num, den }),
+                    // Item 11: both terms must fit in i64, because the
+                    // frame rate is converted to a signed `Rational`.
+                    match (num.parse::<i64>(), den.parse::<i64>()) {
+                        (Ok(num), Ok(den)) if num > 0 && den > 0 => {
+                            Ok(Self { num: num.unsigned_abs(), den: den.unsigned_abs() })
+                        }
                         _ => Err(Error::InvalidFrameRate(input.to_owned())),
                     }
                 } else {
                     parse_decimal_ratio(body)
                         .filter(|ratio| *ratio > Rational::ZERO)
-                        .map(|ratio| Self { num: ratio.num() as u64, den: ratio.den() })
+                        .map(|ratio| Self { num: ratio.num().unsigned_abs(), den: ratio.den() })
                         .ok_or_else(|| Error::InvalidFrameRate(input.to_owned()))
                 }
             }
@@ -60,7 +64,9 @@ impl FrameRate {
 
     /// The frame rate as an exact rational number of frames per second.
     pub fn as_rational(self) -> Rational {
-        Rational::new(self.num as i64, self.den).expect("frame rate denominator is non-zero")
+        // `parse` and the constants keep `num` within i64 (Item 11).
+        let num = i64::try_from(self.num).expect("frame rate numerator fits in i64");
+        Rational::new(num, self.den).expect("frame rate denominator is non-zero")
     }
 
     pub const fn numerator(self) -> u64 {
@@ -78,8 +84,8 @@ impl FrameRate {
 
     /// Exact duration of `frames` frames at this frame rate.
     pub fn frame_duration(self, frames: u32) -> Result<Time> {
-        let num =
-            i64::from(frames).checked_mul(self.den as i64).ok_or(Error::ArithmeticOverflow)?;
+        let num = i64::try_from(self.den).ok().and_then(|den| i64::from(frames).checked_mul(den));
+        let num = num.ok_or(Error::ArithmeticOverflow)?;
         Ok(Time::from_rational_seconds(Rational::new(num, self.num)?))
     }
 }
@@ -613,7 +619,7 @@ fn parse_decimal_ratio(input: &str) -> Option<Rational> {
             if fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
                 return None;
             }
-            let denominator = 10i128.checked_pow(fraction.len() as u32)?;
+            let denominator = 10i128.checked_pow(u32::try_from(fraction.len()).ok()?)?;
             let fractional = fraction.parse::<i128>().ok()?;
             let numerator = whole.checked_mul(denominator)?.checked_add(fractional)?;
             let numerator = i64::try_from(numerator.checked_mul(sign)?).ok()?;

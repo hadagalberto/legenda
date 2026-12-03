@@ -134,6 +134,12 @@ fn karaoke_command_rejects_invalid_options() {
     let output = output.to_str().unwrap();
     assert!(!run(&["karaoke", input, "-o", output, "--preset", "nope"]).status.success());
     assert!(!run(&["karaoke", input, "-o", output, "--font-size", "0"]).status.success());
+    // Item 11 (2026-12 plan): u64::MAX milliseconds used to wrap to -1 ms.
+    let huge = u64::MAX.to_string();
+    for option in ["--pause-ms", "--page-gap-ms"] {
+        let result = run(&["karaoke", input, "-o", output, option, &huge]);
+        assert!(!result.status.success(), "{option} {huge} must be rejected");
+    }
     std::fs::write(input, "{}").unwrap();
     assert!(!run(&["karaoke", input, "-o", output]).status.success());
 }

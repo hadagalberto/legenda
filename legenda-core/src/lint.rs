@@ -151,7 +151,9 @@ pub fn lint(cues: &[PlainCue], config: &LintConfig) -> Vec<LintIssue> {
         }
 
         let characters = visible_char_count(&cue.text);
-        if let Ok(cps) = Rational::from_int(characters as i64).checked_div(duration) {
+        if let Ok(cps) =
+            Rational::from_int(i64::try_from(characters).unwrap_or(i64::MAX)).checked_div(duration)
+        {
             if cps > config.max_cps {
                 issues.push(issue(
                     number,
