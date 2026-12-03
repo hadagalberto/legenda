@@ -16,7 +16,7 @@ itself. Nothing was published and no tag or release was created.
 | 7 | Negative times without `=`; `-` for stdin/stdout | DONE | `cli_ops.rs`: `negative_shift_without_equals`, `negative_sync_and_clamp_values_parse_without_equals`, `stdin_to_stdout_pipeline`, `stdout_without_target_format_is_an_error_for_convert`, `edits_to_stdout_keep_the_input_format` |
 | 8 | `sync --reference` and `sync --audio` (ffmpeg `silencedetect`) | DONE | `legenda-core/tests/align.rs`: `sync_reference_recovers_known_offset_and_ratio` and 2 more; `cli_ops.rs`: `sync_reference_shifts_a_late_subtitle_back`, `sync_reference_refuses_an_unrelated_subtitle_unless_forced`, `sync_requires_a_method`, `sync_audio_recovers_offset` (tone bursts generated with ffmpeg `aevalsrc`) |
 | 9 | TTML/IMSC 1.1 (read/write), SBV (read/write), LRC (write) | DONE | `legenda-core/tests/delivery.rs` (7 tests, incl. `ttml_writer_emits_imsc_text_profile` checked with roxmltree against the IMSC 1.1 text element list, `sbv_roundtrip`, `lrc_writer_uses_centiseconds`); `cli_ops.rs`: `convert_writes_and_reads_delivery_formats`, `edits_keep_a_delivery_format_output` |
-| 10 | Tests that do not trust the library | DONE | (a) `preserve.rs`; (b) `legenda/tests/oracle_ffmpeg.rs` compares every `srt_*`, `vtt_*` and `ass_*` text fixture with `ffmpeg -i X -f srt -`, prints SKIP without ffmpeg and fails in CI if ffmpeg is missing; (c) `karaoke_visual.rs`: `bounce_frames_show_the_accent_and_respect_the_safe_area`, `clean_frames_light_only_the_active_word_and_respect_the_safe_area` (libass frames, next to the existing hormozi check); CONTRIBUTING documents the snapshot rule |
+| 10 | Tests that do not trust the library | DONE (the ffmpeg oracle skips 3 fixtures ffmpeg cannot read and compares 3 only on text or timing; see below) | (a) `preserve.rs`; (b) `legenda/tests/oracle_ffmpeg.rs` compares every `srt_*`, `vtt_*` and `ass_*` text fixture with `ffmpeg -i X -f srt -`, prints SKIP without ffmpeg and fails in CI if ffmpeg is missing; (c) `karaoke_visual.rs`: `bounce_frames_show_the_accent_and_respect_the_safe_area`, `clean_frames_light_only_the_active_word_and_respect_the_safe_area` (libass frames, next to the existing hormozi check); CONTRIBUTING documents the snapshot rule |
 | 11 | Release workflow, crate metadata, lint hygiene | PARTIAL (pedantic clippy is not green) | `time::tests::huge_millisecond_values_do_not_wrap`, `reflow::tests::ceil_millis_handles_denominators_above_i64_max`, `transcript::tests::out_of_range_json_times_are_rejected_not_saturated`, `karaoke_cli.rs::karaoke_command_rejects_invalid_options` (u64::MAX `--pause-ms`) |
 | 12 | Quieter `burn`, per-OS default font | DONE | `burn::tests::default_args_are_quiet`, `karaoke::tests::default_font_is_platform_appropriate` |
 
@@ -29,7 +29,7 @@ itself. Nothing was published and no tag or release was created.
   wrapped negative, and `--pause-ms 18446744073709551615` became −1 ms.
   The few casts left are in test code and the bounded grid indices of
   `align.rs`, which have a local `#[allow]` with the reason.
-  `cargo clippy -- -W clippy::pedantic` still reports about 330 findings.
+  `cargo clippy -- -W clippy::pedantic` still reports about 340 findings.
   Most are documentation and style lints: `missing_errors_doc`,
   `must_use_candidate`, `cast_lossless` and `doc_markdown`. `clippy --fix`
   rewrote some of them for the worse (format names such as WebVTT quoted as
@@ -40,13 +40,18 @@ itself. Nothing was published and no tag or release was created.
   It is `workflow_dispatch` only. The plan asked for a tag trigger; this
   round's rules forbid tags and releases, so the workflow has no tag
   trigger and never creates a GitHub release or publishes a crate.
-  `homepage` was left out of the metadata because cargo warns that it
-  duplicates `repository`.
-- **Open finding (not fixed): SRT partial fractions.** For a timestamp such
-  as `00:00:01,5`, legenda reads 1.5 s (the digits are a decimal fraction).
-  ffmpeg reads 1.05 s, and libass reads the ASS equivalent as 1.005 s.
-  `oracle_ffmpeg.rs` compares this fixture on text only and records the
-  divergence. The SRT format has no formal specification that settles this.
+  A manual dry run
+  ([run 47124313922](https://github.com/hadagalberto/legenda/actions/runs/47124313922))
+  uploaded the four archives and `SHA256SUMS`. `homepage` was left out of
+  the metadata because cargo warns that it duplicates `repository`. Edition
+  2024 was not adopted in this round.
+- **Open finding (not fixed): short fractions in timestamps.** legenda
+  reads a short fraction as a decimal: SRT `00:00:01,5` and ASS
+  `0:00:01.5` are both 1.5 s. ffmpeg reads the SRT digits as milliseconds
+  (`00:00:01,5` becomes `00:00:01,005`, checked with ffmpeg 9.0.2), and
+  libass reads the ASS digits as centiseconds (1.05 s). `oracle_ffmpeg.rs`
+  compares these two fixtures on text only and records the divergence.
+  SRT has no formal specification that settles which reading is right.
 - **Known oracle divergences** (listed in `oracle_ffmpeg.rs`):
   - ffmpeg's demuxers do not read CR-only (classic Mac) line endings or
     hour-less SRT timestamps, so those fixtures are not compared.
