@@ -119,6 +119,14 @@ fix(lint): apply shorts limits when --preset shorts is selected
 Keep commits local. **Never** run `git push`, `gh`, `cargo publish` or any
 other publishing command; release and publication are out of scope.
 
+## Release builds
+
+`.github/workflows/release.yml` is manual only: run it from the Actions tab
+(or with `gh workflow run release.yml`). It builds Linux x86_64, Windows
+x86_64 and macOS x86_64/arm64 binaries and uploads the archives plus
+`SHA256SUMS` as workflow artifacts. It does not create tags or GitHub
+releases and does not publish to crates.io; those remain manual decisions.
+
 ## License
 
 By contributing you agree that your contributions are licensed under the MIT

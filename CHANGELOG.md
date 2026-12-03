@@ -6,7 +6,67 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+The 2026-12 improvement round. See `docs/IMPROVEMENTS-2026-12.md` for the
+item table and the tests that cover each item.
+
+### Added
+
+- `legenda sync IN OUT --reference REF` and `--audio MEDIA` align a subtitle
+  automatically. The aligner searches offsets within ±60 s and the common
+  frame-rate ratios, prints the offset, ratio and score, and refuses to
+  write a low-scoring result unless `--force` is given. `--audio` finds
+  speech with ffmpeg `silencedetect`.
+- Delivery formats: TTML/IMSC 1.1 Text Profile (`.ttml`, read and write,
+  `--lang` sets `xml:lang`), YouTube SBV (`.sbv`, read and write) and LRC
+  (`.lrc`, write only).
+- `-` reads standard input or writes standard output. `convert` to standard
+  output needs `--to`; other commands keep the input format.
+- `--strict` fails on the first malformed block. By default a malformed
+  SRT/WebVTT block is skipped with a warning naming the block and its line.
+- `legenda burn --verbose` shows ffmpeg's full log.
+- `.github/workflows/release.yml`: a manual (`workflow_dispatch`) build of
+  four targets with `SHA256SUMS`, uploaded as workflow artifacts only. It
+  creates no tag or release and publishes nothing.
+- An ffmpeg oracle test compares every SRT, WebVTT and ASS text fixture
+  with ffmpeg's own conversion. The libass frame checks now cover the
+  `clean` and `bounce` karaoke presets too.
+
+### Changed
+
+- Same-format edits (`shift`, `scale`, `sync`, `clamp`, `split`,
+  `strip-hi`, `convert` to the same format) keep ASS styles and sections and
+  WebVTT cue settings, regions and inline timestamps. Only the edited
+  fields change.
+- `burn` passes `-loglevel error -stats` to ffmpeg by default.
+- The karaoke presets default to Arial on Windows and macOS and to DejaVu
+  Sans elsewhere, so libass no longer substitutes a font silently.
+- Negative times (`--by -1s`, `--at -500ms`) no longer need `=`.
+- `#![deny(warnings)]` was removed from the sources. CI builds with
+  `RUSTFLAGS=-Dwarnings` and `clippy -D warnings`.
+- Crate metadata now lists the repository, readme, keywords and categories.
+
 ### Fixed
+
+- **2026-12 improvement round**
+  - SRT `{\an8}` becomes an ASS `\an8` override and WebVTT `line:0`, and
+    comes back when converting to SRT, instead of showing as visible text.
+  - WebVTT entities (`&amp;`, `&lt;`, ...) are decoded and voice spans map
+    to the ASS speaker name. SRT text is escaped when written as WebVTT.
+  - Reflow keeps every split part inside the original cue's interval, so a
+    split cue no longer overlaps the next one. Lines no longer end with an
+    article or a preposition, and a comma is preferred as a break point.
+  - The `overlap` lint reports the overlap in seconds (limit 0), like every
+    other rule.
+  - Out-of-range integers are rejected instead of wrapping:
+    - `Rational::new(i64::MIN, 2^63)` returned +1;
+    - frame rates with terms above `i64::MAX` were accepted;
+    - `--pause-ms`/`--page-gap-ms` of `u64::MAX` became −1 ms;
+    - huge JSON transcript times saturated.
+  - README: the real repository URL, no "single-binary" or release claims,
+    install from source or with `cargo install --git`, and a corrected lint
+    CI snippet.
+
+### Fixed (earlier maintainer passes)
 
 - **Maintainer fix pass (milestone 7)**
   - `legenda burn` now probes `ffmpeg -hide_banner -filters` before spawning
