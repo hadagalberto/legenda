@@ -1,6 +1,6 @@
 # legenda — SPEC
 
-**legenda**: a fast single-binary Rust CLI + library for subtitles aimed at creators: parse/write SRT, WebVTT and ASS/SSA; shift, scale, resync;
+**legenda**: a fast Rust CLI + library for subtitles aimed at creators: parse/write SRT, WebVTT and ASS/SSA; shift, scale, resync;
 reflow lines to professional guidelines; and turn word-level transcripts (WhisperX/whisper.cpp/OpenAI verbose JSON) into **animated karaoke-style ASS captions for vertical shorts**
 (highlight the current word, pop-in, emphasis colors) ready to burn in with ffmpeg. Open source, MIT, "Hadagalberto Junior".
 NOT a toy: no stubs, no `todo!()`, `unimplemented!()`, ignored or placeholder tests.

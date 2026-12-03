@@ -8,7 +8,7 @@ the Netflix values are sourced in
 ## Development setup
 
 ```sh
-git clone https://github.com/HadagalbertoJunior/legenda.git
+git clone https://github.com/hadagalberto/legenda.git
 cd legenda
 cargo build --workspace
 ```

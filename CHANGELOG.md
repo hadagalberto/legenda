@@ -46,9 +46,10 @@ All notable changes to this project are documented here. The format follows
     RGB frames at every word midpoint and checks both the highlight colour and
     the left/right 2% safe-area edges.
 
-## [0.1.0] — 2026-11-20
+## 0.1.0 — 2026-11-20
 
-First public release: a single-binary CLI and library for creators' subtitles.
+First version of the CLI and library for creators' subtitles. It was not
+tagged and no release or package was published; build it from source.
 
 ### Added
 
@@ -101,5 +102,4 @@ First public release: a single-binary CLI and library for creators' subtitles.
   writing 100 000 cues in under one second; debug builds retain a generous
   regression bound.
 
-[Unreleased]: https://github.com/HadagalbertoJunior/legenda/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/HadagalbertoJunior/legenda/releases/tag/v0.1.0
+[Unreleased]: https://github.com/hadagalberto/legenda/commits/main

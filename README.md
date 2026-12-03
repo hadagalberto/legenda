@@ -1,11 +1,18 @@
 # legenda
 
-A fast, single-binary Rust CLI and library for creators' subtitles.
+A fast Rust CLI and library for creators' subtitles.
+
+> **Status:** no packages are published (crates.io) and there are no binary
+> releases or tags yet. Build it from source or install it from git; see
+> [Install](#install).
 
 [Português (Brasil)](README.pt-BR.md)
 
-`legenda` parses and writes SRT, WebVTT and ASS/SSA with tolerant, byte-exact
-input handling; shifts, rescales, synchronises, reflows and lints cues with
+`legenda` parses and writes SRT, WebVTT and ASS/SSA with tolerant input
+handling (encoding detection, BOMs, mixed line endings). `convert` to the same
+format writes the document back unchanged, and timing edits keep ASS styles,
+comments and WebVTT layout; cross-format conversion keeps what the target
+format can express (see `legenda-core/src/convert.rs`). It shifts, rescales, synchronises, reflows and lints cues with
 exact rational timing; and turns WhisperX / whisper.cpp / OpenAI word-level
 transcripts into animated karaoke-style ASS captions for vertical shorts,
 ready to burn in with ffmpeg.
@@ -28,16 +35,18 @@ Requires Rust stable (MSRV 1.85). No system libraries are needed to build the
 CLI; ffmpeg is only required for the `burn` command and the end-to-end test.
 
 ```sh
-git clone https://github.com/HadagalbertoJunior/legenda.git
+git clone https://github.com/hadagalberto/legenda.git
 cd legenda
 cargo build --release
 # binary: target/release/legenda  (target\release\legenda.exe on Windows)
 ```
 
-To install the binary into your cargo bin directory:
+To install the binary into your cargo bin directory, from the checkout or
+straight from git (once published, `cargo install legenda` will also work):
 
 ```sh
 cargo install --path legenda
+cargo install --git https://github.com/hadagalberto/legenda legenda
 legenda --help
 ```
 
@@ -157,9 +166,8 @@ roughly four words.
   run: |
     legenda lint captions/pt-BR.srt --json > lint-report.json || code=$?
     cat lint-report.json
-    # 0 = clean, 1 = violations (fail the job), 2 = usage/IO error
-    test "${code:-0}" -le 1
-    test "${code:-0}" -ne 1
+    # 0 = clean, 1 = violations, 2 = usage/IO error: anything but 0 fails
+    test "${code:-0}" -eq 0
 ```
 
 A simpler step for a single file:

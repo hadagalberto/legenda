@@ -1,11 +1,18 @@
 # legenda
 
-CLI e biblioteca Rust rápida, de binário único, para legendas de criadores.
+CLI e biblioteca Rust rápida para legendas de criadores.
+
+> **Situação:** nenhum pacote foi publicado (crates.io) e ainda não há
+> releases binários nem tags. Compile a partir do código-fonte ou instale
+> pelo git; veja [Instalação](#instalação).
 
 [English](README.md)
 
-O `legenda` lê e escreve SRT, WebVTT e ASS/SSA com tolerância e preservação
-exata de bytes; aplica deslocamento, escalonamento, sincronização, reflow e
+O `legenda` lê e escreve SRT, WebVTT e ASS/SSA com leitura tolerante
+(detecção de codificação, BOMs, quebras de linha mistas). `convert` para o
+mesmo formato devolve o documento inalterado, e as edições de tempo mantêm
+estilos e comentários ASS e o layout WebVTT; a conversão entre formatos
+mantém o que o formato de destino consegue expressar. Aplica deslocamento, escalonamento, sincronização, reflow e
 lint com timings racionais exatos; e transforma transcrições com palavras
 timadas de WhisperX / whisper.cpp / OpenAI em legendas karaokê animadas em ASS
 para shorts verticais, prontas para queimar com ffmpeg.
@@ -28,16 +35,19 @@ para compilar a CLI; o ffmpeg só é usado no comando `burn` e no teste
 end-to-end.
 
 ```sh
-git clone https://github.com/HadagalbertoJunior/legenda.git
+git clone https://github.com/hadagalberto/legenda.git
 cd legenda
 cargo build --release
 # binário: target/release/legenda  (target\release\legenda.exe no Windows)
 ```
 
-Para instalar no diretório de binários do cargo:
+Para instalar no diretório de binários do cargo, a partir do checkout ou
+direto do git (quando for publicado, `cargo install legenda` também vai
+funcionar):
 
 ```sh
 cargo install --path legenda
+cargo install --git https://github.com/hadagalberto/legenda legenda
 legenda --help
 ```
 
@@ -160,9 +170,8 @@ build:
   run: |
     legenda lint captions/pt-BR.srt --json > lint-report.json || code=$?
     cat lint-report.json
-    # 0 = limpo, 1 = violações (falha o job), 2 = erro de uso/IO
-    test "${code:-0}" -le 1
-    test "${code:-0}" -ne 1
+    # 0 = limpo, 1 = violações, 2 = erro de uso/IO: tudo que não for 0 falha
+    test "${code:-0}" -eq 0
 ```
 
 Passo mais simples para um único arquivo:
