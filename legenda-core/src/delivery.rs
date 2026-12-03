@@ -1,0 +1,455 @@
+//! Delivery formats built on the neutral cue model: TTML (IMSC 1.1 Text
+//! Profile) for Netflix-style timed-text delivery, YouTube's SBV, and LRC
+//! lyrics.
+//!
+//! Unlike SRT, WebVTT and ASS these formats are not edited in place: they are
+//! read into [`PlainCue`]s and written from them.
+//!
+//! | Format | Read | Write | Kept |
+//! | --- | --- | --- | --- |
+//! | TTML / IMSC 1.1 | basic `<p begin end>` / `dur`, `<br/>`, italic/bold/underline spans | yes | timing, line breaks, `<i>`/`<b>`/`<u>`, top/bottom position, speaker (`ttm:agent`) |
+//! | SBV | yes | yes | timing and plain text (markup is removed) |
+//! | LRC | no | yes | start times in centiseconds, one line per cue |
+
+use crate::error::{parse_error, Result};
+use crate::model::PlainCue;
+use crate::ops::visible_text;
+use crate::text_util::{clean_lines, normalize_newlines, split_blocks_with_lines};
+use crate::time::{Rational, Time};
+
+/// A format handled through plain cues only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeliveryFormat {
+    Ttml,
+    Sbv,
+    Lrc,
+}
+
+impl DeliveryFormat {
+    pub const ALL: [Self; 3] = [Self::Ttml, Self::Sbv, Self::Lrc];
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "ttml" | "dfxp" | "imsc" | "xml" => Some(Self::Ttml),
+            "sbv" => Some(Self::Sbv),
+            "lrc" => Some(Self::Lrc),
+            _ => None,
+        }
+    }
+
+    pub fn from_extension(path: impl AsRef<std::path::Path>) -> Option<Self> {
+        Self::from_name(path.as_ref().extension()?.to_str()?)
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Ttml => "ttml",
+            Self::Sbv => "sbv",
+            Self::Lrc => "lrc",
+        }
+    }
+
+    /// Parses `text` into cues. LRC is write-only.
+    pub fn parse(self, text: &str) -> Result<Vec<PlainCue>> {
+        match self {
+            Self::Ttml => parse_ttml(text),
+            Self::Sbv => parse_sbv(text),
+            Self::Lrc => Err(parse_error("LRC", "LRC is supported as an output format only")),
+        }
+    }
+
+    /// Writes `cues`. `language` is the BCP 47 tag for TTML's `xml:lang`.
+    pub fn write(self, cues: &[PlainCue], language: &str) -> String {
+        match self {
+            Self::Ttml => write_ttml(cues, language),
+            Self::Sbv => write_sbv(cues),
+            Self::Lrc => write_lrc(cues),
+        }
+    }
+}
+
+fn millis(time: Time) -> i64 {
+    time.as_millis().round().max(0)
+}
+
+// ---------------------------------------------------------------------------
+// TTML / IMSC 1.1 Text Profile
+// ---------------------------------------------------------------------------
+
+/// The IMSC 1.1 Text Profile designator.
+pub const IMSC1_1_TEXT_PROFILE: &str = "http://www.w3.org/ns/ttml/profile/imsc1.1/text";
+
+const TT_NS: &str = "http://www.w3.org/ns/ttml";
+const TTP_NS: &str = "http://www.w3.org/ns/ttml#parameter";
+const TTS_NS: &str = "http://www.w3.org/ns/ttml#styling";
+const TTM_NS: &str = "http://www.w3.org/ns/ttml#metadata";
+
+/// `HH:MM:SS.mmm`, a TTML clock time with a fraction.
+fn ttml_clock(time: Time) -> String {
+    let ms = millis(time);
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        ms / 3_600_000,
+        ms / 60_000 % 60,
+        ms / 1_000 % 60,
+        ms % 1_000
+    )
+}
+
+fn escape_xml(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// Neutral cue text to TTML content: `<i>`, `<b>` and `<u>` become styled
+/// spans, a newline becomes `<br/>`, any other tag is dropped and literal
+/// characters are escaped.
+fn ttml_content(text: &str) -> String {
+    let mut output = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        output.push_str(&escape_xml(&rest[..open]).replace('\n', "<br/>"));
+        let Some(close) = rest[open..].find('>') else {
+            output.push_str(&escape_xml(&rest[open..]));
+            rest = "";
+            break;
+        };
+        let tag = rest[open + 1..open + close].trim().to_ascii_lowercase();
+        let name = tag.split_whitespace().next().unwrap_or_default();
+        match name {
+            "i" => output.push_str(r#"<span tts:fontStyle="italic">"#),
+            "b" => output.push_str(r#"<span tts:fontWeight="bold">"#),
+            "u" => output.push_str(r#"<span tts:textDecoration="underline">"#),
+            "/i" | "/b" | "/u" => output.push_str("</span>"),
+            _ => {}
+        }
+        rest = &rest[open + close + 1..];
+    }
+    output.push_str(&escape_xml(rest).replace('\n', "<br/>"));
+    output
+}
+
+fn write_ttml(cues: &[PlainCue], language: &str) -> String {
+    let mut output = String::new();
+    output.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    output.push_str(&format!(
+        "<tt xmlns=\"{TT_NS}\" xmlns:ttp=\"{TTP_NS}\" xmlns:tts=\"{TTS_NS}\" \
+         xmlns:ttm=\"{TTM_NS}\" xml:lang=\"{}\" ttp:timeBase=\"media\" \
+         ttp:profile=\"{IMSC1_1_TEXT_PROFILE}\" ttp:contentProfiles=\"{IMSC1_1_TEXT_PROFILE}\">\n",
+        escape_xml(language)
+    ));
+    output.push_str(
+        "  <head>\n    <styling>\n      <style xml:id=\"default\" tts:textAlign=\"center\" \
+         tts:fontFamily=\"proportionalSansSerif\" tts:fontSize=\"100%\" tts:color=\"white\"/>\n    \
+         </styling>\n    <layout>\n      <region xml:id=\"bottom\" tts:origin=\"10% 10%\" \
+         tts:extent=\"80% 80%\" tts:displayAlign=\"after\"/>\n      <region xml:id=\"top\" \
+         tts:origin=\"10% 10%\" tts:extent=\"80% 80%\" tts:displayAlign=\"before\"/>\n    \
+         </layout>\n  </head>\n  <body style=\"default\">\n    <div>\n",
+    );
+    for cue in cues {
+        let region = match cue.alignment {
+            Some(7..=9) => "top",
+            _ => "bottom",
+        };
+        let agent = cue
+            .speaker
+            .as_deref()
+            .map(|speaker| format!(" ttm:role=\"caption\" ttm:agent=\"{}\"", escape_xml(speaker)))
+            .unwrap_or_default();
+        output.push_str(&format!(
+            "      <p begin=\"{}\" end=\"{}\" region=\"{region}\"{agent}>{}</p>\n",
+            ttml_clock(cue.start),
+            ttml_clock(cue.end),
+            ttml_content(&cue.text)
+        ));
+    }
+    output.push_str("    </div>\n  </body>\n</tt>\n");
+    output
+}
+
+/// Timing parameters from the root `tt` element.
+struct TimeParameters {
+    frame_rate: Rational,
+    tick_rate: Rational,
+}
+
+/// Parses a TTML time expression: clock time `HH:MM:SS(.fff)` or
+/// `HH:MM:SS:FF(.sub)`, or an offset time `N(.n)(h|m|s|ms|f|t)`.
+fn parse_ttml_time(input: &str, parameters: &TimeParameters) -> Result<Time> {
+    let input = input.trim();
+    let invalid = || parse_error("TTML", format!("invalid time expression {input:?}"));
+    let decimal = |text: &str| -> Result<Rational> {
+        let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+        if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(invalid());
+        }
+        if !fraction.bytes().all(|b| b.is_ascii_digit()) || fraction.len() > 9 {
+            return Err(invalid());
+        }
+        let digits = format!("{whole}{fraction}");
+        let numerator: i64 = digits.parse().map_err(|_| invalid())?;
+        Rational::new(numerator, 10u64.pow(fraction.len() as u32))
+    };
+    if input.contains(':') {
+        let parts: Vec<&str> = input.split(':').collect();
+        let (hours, minutes, seconds, frames) = match parts.as_slice() {
+            [h, m, s] => (*h, *m, *s, None),
+            [h, m, s, f] => (*h, *m, *s, Some(*f)),
+            _ => return Err(invalid()),
+        };
+        let mut total = decimal(hours)?
+            .checked_mul(Rational::from_int(3_600))?
+            .checked_add(decimal(minutes)?.checked_mul(Rational::from_int(60))?)?
+            .checked_add(decimal(seconds)?)?;
+        if let Some(frames) = frames {
+            total = total.checked_add(decimal(frames)?.checked_div(parameters.frame_rate)?)?;
+        }
+        return Ok(Time::from_rational_seconds(total));
+    }
+    let split = input.find(|c: char| c.is_ascii_alphabetic()).ok_or_else(invalid)?;
+    let (number, metric) = input.split_at(split);
+    let value = decimal(number)?;
+    let seconds = match metric {
+        "h" => value.checked_mul(Rational::from_int(3_600))?,
+        "m" => value.checked_mul(Rational::from_int(60))?,
+        "s" => value,
+        "ms" => value.checked_div(Rational::from_int(1_000))?,
+        "f" => value.checked_div(parameters.frame_rate)?,
+        "t" => value.checked_div(parameters.tick_rate)?,
+        _ => return Err(invalid()),
+    };
+    Ok(Time::from_rational_seconds(seconds))
+}
+
+/// Collects the text of a `p` (or nested span) as neutral markup.
+fn ttml_text(node: roxmltree::Node, output: &mut String) {
+    for child in node.children() {
+        if child.is_text() {
+            // XML whitespace inside a paragraph collapses like HTML's.
+            let text = child.text().unwrap_or_default();
+            let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let leading = text.starts_with(char::is_whitespace) && !output.ends_with(['\n', ' ']);
+            let trailing = text.ends_with(char::is_whitespace) && !collapsed.is_empty();
+            if leading && !output.is_empty() {
+                output.push(' ');
+            }
+            output.push_str(&collapsed);
+            if trailing {
+                output.push(' ');
+            }
+        } else if child.is_element() {
+            match child.tag_name().name() {
+                "br" => {
+                    let trimmed = output.trim_end_matches(' ').len();
+                    output.truncate(trimmed);
+                    output.push('\n');
+                }
+                "span" => {
+                    let style = |name: &str| child.attribute((TTS_NS, name));
+                    let mut tags = Vec::new();
+                    if style("fontStyle") == Some("italic") {
+                        tags.push("i");
+                    }
+                    if style("fontWeight") == Some("bold") {
+                        tags.push("b");
+                    }
+                    if style("textDecoration") == Some("underline") {
+                        tags.push("u");
+                    }
+                    for tag in &tags {
+                        output.push_str(&format!("<{tag}>"));
+                    }
+                    ttml_text(child, output);
+                    for tag in tags.iter().rev() {
+                        output.push_str(&format!("</{tag}>"));
+                    }
+                }
+                _ => ttml_text(child, output),
+            }
+        }
+    }
+}
+
+/// Reads basic TTML: every `p` with `begin` and `end` (or `dur`), with
+/// times inherited from enclosing `body`/`div` `begin` offsets. Styles,
+/// regions other than a top/bottom guess and animation are ignored.
+pub fn parse_ttml(text: &str) -> Result<Vec<PlainCue>> {
+    let normalised = normalize_newlines(text);
+    let document = roxmltree::Document::parse(&normalised)
+        .map_err(|error| parse_error("TTML", format!("not well-formed XML: {error}")))?;
+    let root = document.root_element();
+    if root.tag_name().name() != "tt" {
+        return Err(parse_error("TTML", "the root element is not <tt>"));
+    }
+    let rate = |name: &str, default: i64| -> Result<Rational> {
+        match root.attribute((TTP_NS, name)) {
+            Some(value) => {
+                let parsed: i64 = value
+                    .trim()
+                    .parse()
+                    .map_err(|_| parse_error("TTML", format!("invalid ttp:{name} {value:?}")))?;
+                Ok(Rational::from_int(parsed.max(1)))
+            }
+            None => Ok(Rational::from_int(default)),
+        }
+    };
+    let mut frame_rate = rate("frameRate", 30)?;
+    if let Some(multiplier) = root.attribute((TTP_NS, "frameRateMultiplier")) {
+        let mut parts = multiplier.split_whitespace().map(str::parse::<i64>);
+        if let (Some(Ok(num)), Some(Ok(den))) = (parts.next(), parts.next()) {
+            if num > 0 && den > 0 {
+                frame_rate = frame_rate.checked_mul(Rational::new(num, den as u64)?)?;
+            }
+        }
+    }
+    let parameters = TimeParameters { frame_rate, tick_rate: rate("tickRate", 1)? };
+
+    let mut regions_top = std::collections::HashSet::new();
+    for region in root.descendants().filter(|node| node.has_tag_name((TT_NS, "region"))) {
+        if region.attribute((TTS_NS, "displayAlign")) == Some("before") {
+            if let Some(id) = region.attribute(("http://www.w3.org/XML/1998/namespace", "id")) {
+                regions_top.insert(id.to_owned());
+            }
+        }
+    }
+
+    let mut cues = Vec::new();
+    for paragraph in root.descendants().filter(|node| node.has_tag_name((TT_NS, "p"))) {
+        // Begin times of enclosing elements accumulate (TTML time containment).
+        let mut base = Rational::ZERO;
+        for ancestor in paragraph.ancestors().skip(1) {
+            if let Some(begin) = ancestor.attribute("begin") {
+                base = base.checked_add(parse_ttml_time(begin, &parameters)?.as_rational())?;
+            }
+        }
+        let Some(begin) = paragraph.attribute("begin") else {
+            continue;
+        };
+        let start = base.checked_add(parse_ttml_time(begin, &parameters)?.as_rational())?;
+        let end = match (paragraph.attribute("end"), paragraph.attribute("dur")) {
+            (Some(end), _) => base.checked_add(parse_ttml_time(end, &parameters)?.as_rational())?,
+            (None, Some(duration)) => {
+                start.checked_add(parse_ttml_time(duration, &parameters)?.as_rational())?
+            }
+            (None, None) => continue,
+        };
+        let mut text = String::new();
+        ttml_text(paragraph, &mut text);
+        let text = text.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+        let mut cue = PlainCue::new(
+            Time::from_rational_seconds(start),
+            Time::from_rational_seconds(end),
+            text.trim().to_owned(),
+        );
+        if paragraph.attribute("region").is_some_and(|region| regions_top.contains(region)) {
+            cue.alignment = Some(8);
+        }
+        cue.speaker = paragraph.attribute((TTM_NS, "agent")).map(str::to_owned);
+        cues.push(cue);
+    }
+    Ok(cues)
+}
+
+// ---------------------------------------------------------------------------
+// SBV (YouTube)
+// ---------------------------------------------------------------------------
+
+/// `H:MM:SS.mmm`, with an unpadded hour as YouTube writes it.
+fn sbv_time(time: Time) -> String {
+    let ms = millis(time);
+    format!("{}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1_000 % 60, ms % 1_000)
+}
+
+fn write_sbv(cues: &[PlainCue]) -> String {
+    cues.iter()
+        .map(|cue| {
+            let text: Vec<String> = cue
+                .text
+                .lines()
+                .map(|line| visible_text(line).trim().to_owned())
+                .filter(|line| !line.is_empty())
+                .collect();
+            format!("{},{}\n{}\n", sbv_time(cue.start), sbv_time(cue.end), text.join("\n"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn parse_sbv_time(text: &str) -> Result<Time> {
+    let invalid = || parse_error("SBV", format!("invalid timestamp {:?}", text.trim()));
+    let (clock, fraction) = text.trim().split_once('.').ok_or_else(invalid)?;
+    let parts: Vec<i64> = clock
+        .split(':')
+        .map(|part| part.parse::<i64>().map_err(|_| invalid()))
+        .collect::<Result<_>>()?;
+    let (hours, minutes, seconds) = match parts.as_slice() {
+        [h, m, s] => (*h, *m, *s),
+        [m, s] => (0, *m, *s),
+        _ => return Err(invalid()),
+    };
+    if minutes > 59 || seconds > 59 || fraction.is_empty() || fraction.len() > 3 {
+        return Err(invalid());
+    }
+    let fraction_ms: i64 = format!("{fraction:0<3}").parse().map_err(|_| invalid())?;
+    Ok(Time::from_millis(((hours * 60 + minutes) * 60 + seconds) * 1_000 + fraction_ms))
+}
+
+/// Reads SBV: blocks separated by blank lines, each starting with
+/// `start,end` (`H:MM:SS.mmm`), followed by the text lines.
+pub fn parse_sbv(text: &str) -> Result<Vec<PlainCue>> {
+    let normalised = normalize_newlines(text);
+    let mut cues = Vec::new();
+    for (line_number, block) in split_blocks_with_lines(&normalised) {
+        let lines = clean_lines(&block);
+        let (start, end) = lines[0].split_once(',').ok_or_else(|| {
+            parse_error("SBV", format!("line {line_number}: expected `start,end` timing"))
+        })?;
+        cues.push(PlainCue::new(
+            parse_sbv_time(start)?,
+            parse_sbv_time(end)?,
+            lines[1..].join("\n"),
+        ));
+    }
+    Ok(cues)
+}
+
+// ---------------------------------------------------------------------------
+// LRC
+// ---------------------------------------------------------------------------
+
+/// A time in whole centiseconds, rounded to the nearest one.
+fn centiseconds(time: Time) -> i64 {
+    (millis(time) + 5) / 10
+}
+
+/// `[mm:ss.xx]` in centiseconds; minutes are not wrapped into hours (LRC
+/// has no hour field).
+fn lrc_stamp(time: Time) -> String {
+    let centiseconds = centiseconds(time);
+    format!(
+        "[{:02}:{:02}.{:02}]",
+        centiseconds / 6_000,
+        centiseconds / 100 % 60,
+        centiseconds % 100
+    )
+}
+
+/// Writes one `[mm:ss.xx]text` line per cue, with the cue's lines joined by a
+/// space. When the next cue starts after this one ends, an empty timestamped
+/// line clears the lyric at the cue's end; lines stay in time order.
+fn write_lrc(cues: &[PlainCue]) -> String {
+    let mut output = String::new();
+    for (index, cue) in cues.iter().enumerate() {
+        let text: Vec<String> = cue
+            .text
+            .lines()
+            .map(|line| visible_text(line).trim().to_owned())
+            .filter(|line| !line.is_empty())
+            .collect();
+        output.push_str(&format!("{}{}\n", lrc_stamp(cue.start), text.join(" ")));
+        let next_start = cues.get(index + 1).map(|next| next.start);
+        if next_start.is_none_or(|start| centiseconds(start) > centiseconds(cue.end)) {
+            output.push_str(&format!("{}\n", lrc_stamp(cue.end)));
+        }
+    }
+    output
+}

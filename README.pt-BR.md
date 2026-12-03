@@ -87,6 +87,7 @@ imediatamente com essas instruções quando o libass está ausente.
 | Comando | Finalidade |
 | --- | --- |
 | `convert ENTRADA SAÍDA` | Converte entre SRT, VTT e ASS (formato pela extensão; `-f`/`-t` sobrescrevem). |
+| `convert ENTRADA SAÍDA.ttml --lang pt-BR` | Formatos de entrega: TTML/IMSC 1.1 Text Profile (`.ttml`, leitura/escrita), SBV do YouTube (`.sbv`, leitura/escrita), letras LRC (`.lrc`, só escrita). |
 | `info ENTRADA` | Mostra formato, codificação detectada, nº de falas e intervalo. |
 | `shift ENTRADA SAÍDA --by 1.5s` | Desloca todas as falas; segundos/ms com sinal ou timestamp (`--by -250ms` funciona). |
 | `scale ENTRADA SAÍDA --from 23.976 --to 25` | Conversão exata de framerate. |

@@ -11,6 +11,7 @@ pub mod align;
 pub mod ass;
 pub mod burn;
 pub mod convert;
+pub mod delivery;
 pub mod encoding;
 pub mod error;
 pub mod karaoke;

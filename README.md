@@ -85,6 +85,7 @@ with these instructions when libass is missing.
 | Command | Purpose |
 | --- | --- |
 | `convert IN OUT` | Convert between SRT, VTT and ASS (format from extension; `-f`/`-t` override). |
+| `convert IN OUT.ttml --lang pt-BR` | Delivery formats: TTML/IMSC 1.1 Text Profile (`.ttml`, read/write), YouTube SBV (`.sbv`, read/write), LRC lyrics (`.lrc`, write). |
 | `info IN` | Report format, detected encoding, cue count and timing range. |
 | `shift IN OUT --by 1.5s` | Shift every cue; signed seconds/ms or a timestamp (`--by -250ms` works). |
 | `scale IN OUT --from 23.976 --to 25` | Exact framerate conversion. |

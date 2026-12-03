@@ -6,11 +6,13 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 use clap::Parser;
 use legenda::cli::{Cli, Command};
 use legenda_core::align;
 use legenda_core::burn::{self, BurnOptions};
+use legenda_core::delivery::DeliveryFormat;
 use legenda_core::encoding;
 use legenda_core::error::Result;
 use legenda_core::karaoke::{self, KaraokeOptions, KaraokePreset};
@@ -64,40 +66,31 @@ fn run() -> i32 {
 fn execute() -> Result<i32> {
     let cli = Cli::parse();
     STRICT_PARSING.store(cli.strict, Ordering::Relaxed);
-    let output_format = cli.output_format.as_deref().map(parse_format_name).transpose()?;
+    let output_format = cli.output_format.as_deref().map(parse_target_name).transpose()?;
+    let _ = LANGUAGE.set(cli.lang.clone());
     match cli.command {
         Command::Convert { input, output, from, to } => {
-            let bytes = read_bytes(&input)?;
-            let source_format = match from {
-                Some(name) => parse_format_name(&name)?,
-                None => Format::detect(&bytes, &input)?,
-            };
-            let target_format = match to {
-                Some(name) => parse_format_name(&name)?,
+            let (subtitle, source) = read_subtitle(&input, from.as_deref())?;
+            let target = match to {
+                Some(name) => parse_target_name(&name)?,
                 None => match output_format {
-                    Some(format) => format,
+                    Some(target) => target,
                     None if is_stdio(&output) => return Err(Error::StdoutNeedsFormat),
-                    None => ops::output_format_from_path(&source_format, &output)?,
+                    None => target_from_path(&output)?,
                 },
             };
-            let subtitle = Subtitle::decode_with(&bytes, source_format, parse_options())?;
-            let converted = convert::convert(&subtitle, target_format)?;
-            write_bytes(&output, &converted.encode()?)?;
+            write_subtitle(&output, &subtitle, Some(target))?;
             status!(
                 "converted {} -> {} ({} cues)",
-                source_format.name(),
-                target_format.name(),
+                source.name(),
+                target.name(),
                 subtitle.plain_cues()?.len()
             );
         }
         Command::Info { input, format } => {
             let bytes = read_bytes(&input)?;
-            let detected = match format {
-                Some(name) => parse_format_name(&name)?,
-                None => Format::detect(&bytes, &input)?,
-            };
             let (_, encoding_name) = encoding::decode(&bytes);
-            let subtitle = Subtitle::decode_with(&bytes, detected, parse_options())?;
+            let (subtitle, detected) = decode_input(&bytes, &input, format.as_deref())?;
             let cues = subtitle.plain_cues()?;
             let first = cues.first().map(|cue| cue.start.to_string()).unwrap_or_default();
             let last = cues.last().map(|cue| cue.end.to_string()).unwrap_or_default();
@@ -428,31 +421,98 @@ fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     std::fs::write(path, bytes).map_err(io_error)
 }
 
-fn read_subtitle(path: &Path, format: Option<&str>) -> Result<(Subtitle, Format)> {
-    let bytes = read_bytes(path)?;
-    let detected = match format {
-        Some(name) => parse_format_name(name)?,
-        None => Format::detect(&bytes, path)?,
-    };
-    Ok((Subtitle::decode_with(&bytes, detected, parse_options())?, detected))
+/// A format the CLI can write: one edited in place (SRT, WebVTT, ASS) or a
+/// delivery format written from plain cues (TTML, SBV, LRC).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Native(Format),
+    Delivery(DeliveryFormat),
 }
 
-fn write_subtitle(path: &Path, subtitle: &Subtitle, format: Option<Format>) -> Result<()> {
-    let target = match format {
-        Some(format) => format,
-        // Standard output has no extension: keep the input format.
-        None if is_stdio(path) => subtitle.format(),
-        None => ops::output_format(subtitle, path)?,
+impl Target {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Native(format) => format.name(),
+            Self::Delivery(format) => format.name(),
+        }
+    }
+}
+
+/// Language for TTML output, from `--lang`.
+static LANGUAGE: OnceLock<String> = OnceLock::new();
+
+fn parse_target_name(name: &str) -> Result<Target> {
+    Format::from_name(name)
+        .map(Target::Native)
+        .or_else(|| DeliveryFormat::from_name(name).map(Target::Delivery))
+        .ok_or_else(|| Error::UnsupportedFormat(name.to_owned()))
+}
+
+fn target_from_path(path: &Path) -> Result<Target> {
+    match Format::from_extension(path) {
+        Some(format) => Ok(Target::Native(format)),
+        None => match DeliveryFormat::from_extension(path) {
+            Some(format) => Ok(Target::Delivery(format)),
+            None => Err(Error::CannotInferOutputFormat {
+                extension: path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .unwrap_or("<none>")
+                    .to_owned(),
+            }),
+        },
+    }
+}
+
+/// Decodes input bytes. A delivery format (TTML, SBV) named by `format` or
+/// by the extension is read into plain cues and held as WebVTT, which keeps
+/// their markup, position and speaker.
+fn decode_input(bytes: &[u8], path: &Path, format: Option<&str>) -> Result<(Subtitle, Target)> {
+    let delivery = match format {
+        Some(name) => match parse_target_name(name)? {
+            Target::Native(_) => None,
+            Target::Delivery(delivery) => Some(delivery),
+        },
+        None if Format::from_extension(path).is_none() => DeliveryFormat::from_extension(path),
+        None => None,
     };
-    let converted = convert::convert(subtitle, target)?;
-    write_bytes(path, &converted.encode()?)?;
-    Ok(())
+    if let Some(delivery) = delivery {
+        let (text, _) = encoding::decode(bytes);
+        let cues = delivery.parse(&text)?;
+        return Ok((Subtitle::from_plain(Format::Vtt, &cues)?, Target::Delivery(delivery)));
+    }
+    let detected = match format {
+        Some(name) => parse_format_name(name)?,
+        None => Format::detect(bytes, path)?,
+    };
+    Ok((Subtitle::decode_with(bytes, detected, parse_options())?, Target::Native(detected)))
+}
+
+fn read_subtitle(path: &Path, format: Option<&str>) -> Result<(Subtitle, Target)> {
+    decode_input(&read_bytes(path)?, path, format)
+}
+
+fn write_subtitle(path: &Path, subtitle: &Subtitle, target: Option<Target>) -> Result<()> {
+    let target = match target {
+        Some(target) => target,
+        // Standard output has no extension: keep the input format.
+        None if is_stdio(path) => Target::Native(subtitle.format()),
+        None => target_from_path(path)?,
+    };
+    let bytes = match target {
+        Target::Native(format) => convert::convert(subtitle, format)?.encode()?,
+        Target::Delivery(format) => {
+            let language = LANGUAGE.get().map_or("und", String::as_str);
+            format.write(&subtitle.plain_cues()?, language).into_bytes()
+        }
+    };
+    write_bytes(path, &bytes)
 }
 
 /// Applies an in-place edit to the parsed document, so every detail the edit
 /// does not touch (ASS styles, WebVTT layout, override tags) is written back
 /// unchanged when the output format equals the input format.
-fn edit_document<F>(input: &Path, output: &Path, format: Option<Format>, change: F) -> Result<()>
+fn edit_document<F>(input: &Path, output: &Path, format: Option<Target>, change: F) -> Result<()>
 where
     F: FnOnce(&mut Subtitle) -> Result<()>,
 {

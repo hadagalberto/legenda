@@ -21,6 +21,9 @@ pub struct Cli {
     /// is skipped with a warning and every other cue is kept.
     #[arg(long, global = true)]
     pub strict: bool,
+    /// Language tag written as `xml:lang` in TTML output (BCP 47, e.g. `pt-BR`).
+    #[arg(long, global = true, default_value = "und")]
+    pub lang: String,
     /// Explicit output format when the output path has an unknown extension.
     #[arg(long, global = true)]
     pub output_format: Option<String>,
@@ -28,7 +31,9 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Convert a subtitle file to another format.
+    /// Convert a subtitle file to another format: SRT, WebVTT, ASS, and the
+    /// delivery formats TTML/IMSC 1.1 (`.ttml`, read and write), SBV (read
+    /// and write) and LRC (write only).
     Convert {
         /// Input subtitle file (`-` reads standard input).
         input: PathBuf,

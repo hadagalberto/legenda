@@ -551,3 +551,62 @@ fn sync_audio_recovers_offset() {
         assert!((start - burst).abs() <= 50, "cue at {start} ms, burst at {burst} ms: {stderr}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Item 9 (2026-12 plan): TTML/IMSC 1.1, SBV and LRC through the CLI
+// ---------------------------------------------------------------------------
+
+#[test]
+fn convert_writes_and_reads_delivery_formats() {
+    let directory = temp_dir();
+    let input = directory.join("in.srt");
+    std::fs::write(&input, SAMPLE).unwrap();
+
+    // SRT -> TTML with a language, -> SBV, -> LRC (hand-written expectations).
+    let ttml = directory.join("out.ttml");
+    let result =
+        run(&["convert", input.to_str().unwrap(), ttml.to_str().unwrap(), "--lang", "pt-BR"]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let document = std::fs::read_to_string(&ttml).unwrap();
+    assert!(document.contains("xml:lang=\"pt-BR\""), "{document}");
+    assert!(document.contains(
+        "<p begin=\"00:00:01.000\" end=\"00:00:02.000\" region=\"bottom\">Olá, mundo</p>"
+    ));
+
+    let sbv = directory.join("out.sbv");
+    assert!(run(&["convert", input.to_str().unwrap(), sbv.to_str().unwrap()]).status.success());
+    assert_eq!(
+        std::fs::read_to_string(&sbv).unwrap(),
+        "0:00:01.000,0:00:02.000\nOlá, mundo\n\n0:00:03.000,0:00:04.000\nAté logo\n"
+    );
+
+    let lrc = directory.join("out.lrc");
+    assert!(run(&["convert", input.to_str().unwrap(), lrc.to_str().unwrap()]).status.success());
+    assert_eq!(
+        std::fs::read_to_string(&lrc).unwrap(),
+        "[00:01.00]Olá, mundo\n[00:02.00]\n[00:03.00]Até logo\n[00:04.00]\n"
+    );
+
+    // TTML and SBV read back into SRT with the original cues.
+    for source in [&ttml, &sbv] {
+        let back = directory.join("back.srt");
+        let result = run(&["convert", source.to_str().unwrap(), back.to_str().unwrap()]);
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert_eq!(std::fs::read_to_string(&back).unwrap(), SAMPLE);
+    }
+    // LRC is write-only.
+    let result =
+        run(&["convert", lrc.to_str().unwrap(), directory.join("x.srt").to_str().unwrap()]);
+    assert_eq!(result.status.code(), Some(2));
+}
+
+#[test]
+fn edits_keep_a_delivery_format_output() {
+    let directory = temp_dir();
+    let input = directory.join("in.sbv");
+    let output = directory.join("out.sbv");
+    std::fs::write(&input, "0:00:01.000,0:00:02.000\nUm\n").unwrap();
+    let result = run(&["shift", input.to_str().unwrap(), output.to_str().unwrap(), "--by", "1.5s"]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), "0:00:02.500,0:00:03.500\nUm\n");
+}
