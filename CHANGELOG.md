@@ -66,6 +66,22 @@ item table and the tests that cover each item.
     install from source or with `cargo install --git`, and a corrected lint
     CI snippet.
 
+### Fixed (independent review follow-up)
+
+- ASS times are written with a single-digit hour (`0:00:01.00`), as the
+  SSA v4.00+ specification, Aegisub and FFmpeg write them. Times of ten
+  hours or more keep their full hour (`10:00:00.00`). Editing a file that
+  zero-pads its hours (`00:00:01.00`) keeps the padding.
+- The WebVTT writer no longer adds a blank line after the last cue.
+- An empty SRT or WebVTT cue is written as its timing line followed by one
+  blank line, not two.
+- README: `convert` to the same format was described as writing the
+  document back unchanged. It is a normalising rewrite; the README now lists
+  what each format keeps and what it rewrites.
+- The test that checked same-format `convert` compared the CLI output with
+  the library's own output. It now compares against hand-written literal
+  text for each format.
+
 ### Fixed (earlier maintainer passes)
 
 - **Maintainer fix pass (milestone 7)**

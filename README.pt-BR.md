@@ -9,8 +9,16 @@ CLI e biblioteca Rust rápida para legendas de criadores.
 [English](README.md)
 
 O `legenda` lê e escreve SRT, WebVTT e ASS/SSA com leitura tolerante
-(detecção de codificação, BOMs, quebras de linha mistas). `convert` para o
-mesmo formato devolve o documento inalterado, e as edições de tempo mantêm
+(detecção de codificação, BOMs, quebras de linha mistas). Todo arquivo é
+gravado em UTF-8 sem BOM, com quebras de linha LF e newline final, então
+`convert` para o mesmo formato é uma reescrita normalizadora, não uma cópia
+byte a byte: o ASS mantém cada linha como foi escrita; o WebVTT mantém
+cabeçalho, notas, ids, configurações e texto, mas grava timestamps sem hora
+com a hora (`00:01.000` vira `00:00:01.000`) e reduz espaços repetidos entre
+configurações da cue a um; o SRT é reescrito na forma canônica (índices
+ausentes preenchidos, timestamps `HH:MM:SS,mmm`, coordenadas não padrão
+`X1..Y2` descartadas, espaços no fim da linha e linhas em branco extras
+removidos). As edições de tempo mantêm
 estilos e comentários ASS e o layout WebVTT; a conversão entre formatos
 mantém o que o formato de destino consegue expressar. Aplica deslocamento,
 escalonamento, sincronização, reflow e lint com timings racionais exatos, e

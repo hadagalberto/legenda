@@ -7,7 +7,7 @@ itself. Nothing was published and no tag or release was created.
 
 | # | Item | Status | Tests |
 |---|------|--------|-------|
-| 1 | Same-format edits keep ASS styles and WebVTT layout | DONE | `legenda/tests/preserve.rs` (9 tests, e.g. `shift_ass_changes_only_event_times`, `convert_same_format_is_identity`, `shift_vtt_keeps_cue_settings_verbatim`) |
+| 1 | Same-format edits keep ASS styles and WebVTT layout | DONE (same-format `convert` normalises; see the follow-up below) | `legenda/tests/preserve.rs` (9 tests, e.g. `shift_ass_changes_only_event_times`, `convert_same_format_writes_the_documented_normalisation`, `shift_vtt_keeps_cue_settings_verbatim`) |
 | 2 | SRT `{\an8}` maps to ASS/WebVTT position and back | DONE | `formats.rs`: `an8_survives_srt_roundtrip`, `an8_maps_to_ass_override`, `an8_maps_to_vtt_line_0`, `ass_an8_survives_to_srt` |
 | 3 | WebVTT entities and markup decoded; SRT text escaped for WebVTT | DONE | `formats.rs`: `vtt_entities_are_decoded_for_srt`, `vtt_voice_becomes_ass_name`, `vtt_inline_timestamps_are_dropped_for_srt`, `srt_specials_are_escaped_in_vtt`, `ass_name_becomes_vtt_voice`, `unknown_braces_are_literal` |
 | 4 | Reflow: split parts stay in the source interval, no line ends in an article | DONE | `review_fixes.rs`: `reflow_split_stays_inside_the_original_interval`, `reflow_output_is_lint_clean_on_this_input`, `reflow_never_ends_a_line_with_an_article`, `reflow_prefers_breaking_after_comma`; proptest `ops.rs::reflow_parts_of_adjacent_cues_never_overlap`. The overlap lint value assertion was corrected (Item 4 comment). |
@@ -56,3 +56,29 @@ itself. Nothing was published and no tag or release was created.
   - ffmpeg's demuxers do not read CR-only (classic Mac) line endings or
     hour-less SRT timestamps, so those fixtures are not compared.
   - The fixture with one malformed block is compared on timing only.
+
+## Independent review follow-up
+
+| Finding | Status | Tests |
+|---------|--------|-------|
+| `convert_same_format_is_identity` was circular: its expected bytes came from `Subtitle::decode(..).encode()` | DONE | `preserve.rs::convert_same_format_writes_the_documented_normalisation`: six hand-written literal cases (ASS, WebVTT and SRT, each unchanged and normalised) |
+| README said same-format `convert` writes the document back unchanged; WebVTT and SRT are rewritten | DONE (README corrected, output not made byte-preserving) | Same test; the README lists what each format keeps and rewrites |
+| ASS times written as `00:00:01.00`; the SSA spec, Aegisub and FFmpeg write `0:00:01.00` | DONE | `review_fixes.rs`: `ass_writer_uses_a_single_digit_hour_like_ffmpeg`, `ass_hour_is_unpadded_and_keeps_every_digit_past_nine_hours`, `ass_parser_accepts_padded_and_unpadded_hours`, `shifting_an_ass_file_keeps_its_hour_style`, `replacing_ass_cues_keeps_a_zero_padded_hour` |
+
+- **Same-format `convert` is not a byte copy.** Making it one would also
+  stop `convert` from re-encoding a windows-1252 file as UTF-8, which is
+  useful. The README was corrected instead. Two writer defects found while
+  measuring were fixed: the WebVTT writer added a blank line after the last
+  cue, and an empty SRT or WebVTT cue was followed by two blank lines.
+- **ASS hour.** The oracles are the SSA v4.00+ specification (`0:00:00:00`,
+  one hour digit), Aegisub `AssTime::GetAssFormatted` and FFmpeg, which
+  turns the SRT cue `00:00:01,000 --> 00:00:02,500` into
+  `Dialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,Oi`. Aegisub and FFmpeg
+  clamp at `9:59:59.99`; legenda writes `10:00:00.00` instead, because
+  libass reads the hour with `%d`, and clamping would move the cue. The
+  snapshots that changed (`corpus__conversion__Srt_to_Ass`,
+  `corpus__conversion__Vtt_to_Ass`, `formats__convert_srt_to_ass`,
+  `formats__convert_vtt_to_ass`, `karaoke__custom_options` and the four
+  `karaoke__preset_*`) were read line by line: only the hour digit changed.
+  The two empty-cue corpus snapshots lost one blank line and nothing else.
+- The short-fraction finding above is unchanged and still open.

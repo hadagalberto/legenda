@@ -9,8 +9,15 @@ A fast Rust CLI and library for creators' subtitles.
 [Português (Brasil)](README.pt-BR.md)
 
 `legenda` parses and writes SRT, WebVTT and ASS/SSA with tolerant input
-handling (encoding detection, BOMs, mixed line endings). `convert` to the same
-format writes the document back unchanged, and timing edits keep ASS styles,
+handling (encoding detection, BOMs, mixed line endings). Every file is
+written as UTF-8 without a BOM, with LF line endings and a final newline, so
+`convert` to the same format is a normalising rewrite, not a byte copy: ASS
+keeps every line as written; WebVTT keeps its header, notes, ids, settings
+and text, but writes hourless timestamps with hours (`00:01.000` becomes
+`00:00:01.000`) and collapses repeated spaces between cue settings; SRT is
+rewritten canonically (missing indices filled in, `HH:MM:SS,mmm` timestamps,
+non-standard `X1..Y2` coordinates dropped, trailing spaces and extra blank
+lines removed). Timing edits keep ASS styles,
 comments and WebVTT layout; cross-format conversion keeps what the target
 format can express (see `legenda-core/src/convert.rs`). It shifts, rescales,
 synchronises, reflows and lints cues with exact rational timing, and turns WhisperX / whisper.cpp / OpenAI word-level
