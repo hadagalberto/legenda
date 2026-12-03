@@ -41,6 +41,45 @@ fn clamped_cue_set() -> impl Strategy<Value = Vec<PlainCue>> {
     prop::collection::vec(single, 1..8)
 }
 
+/// Whether `cue` is too short to hold `parts` parts of the minimum duration
+/// (rounded up to whole milliseconds, as written to files) with the minimum
+/// gap between them. Such a cue is kept whole by reflow.
+fn too_short_to_split(cue: &PlainCue, parts: usize, options: &ReflowOptions) -> bool {
+    let millis = |time: Time| time.as_rational();
+    let exact = options.min_duration.as_millis();
+    let whole = exact.num().div_euclid(exact.den() as i64);
+    let ceiled = if Rational::from_int(whole) == exact { whole } else { whole + 1 };
+    let minimum = Time::from_millis(ceiled).as_rational();
+    let parts = Rational::from_int(parts as i64);
+    let needed = minimum * parts + millis(options.min_gap) * (parts - Rational::from_int(1));
+    millis(cue.end) - millis(cue.start) < needed
+}
+
+/// Like [`cue_set`], but consecutive cues are generated back to back: the
+/// next start equals the current end, or follows it by a small gap. Cues last
+/// at least 200 ms, longer than the two-frame gap, so the gap repair only
+/// pulls an end back and never has to nudge a later start (that repair for
+/// physically impossible inputs is covered by `fix_ops_*` and
+/// `cps_extension_never_moves_a_later_cue_start`).
+fn adjacent_cue_set() -> impl Strategy<Value = Vec<PlainCue>> {
+    let words = prop::sample::select(vec![
+        "olá", "mundo", "casa", "azul", "rápido", "que", "de", "a", "o", "não", "falou", "hoje",
+        "tudo", "bem", "isso", "para", "com", "filme", "ontem", "gostou",
+    ]);
+    let piece =
+        (prop_oneof![Just(0u64), 0u64..200], 200u64..4_000, prop::collection::vec(words, 1..41));
+    prop::collection::vec(piece, 1..6).prop_map(|pieces| {
+        let mut start = 0u64;
+        let mut cues = Vec::new();
+        for (gap, length, words) in pieces {
+            start += gap;
+            cues.push(cue(start as i64, (start + length) as i64, &words.join(" ")));
+            start += length;
+        }
+        cues
+    })
+}
+
 fn netflix_options() -> ReflowOptions {
     ReflowOptions::new(Preset::NetflixPtBr, FrameRate::FPS_24).unwrap()
 }
@@ -280,14 +319,34 @@ proptest! {
             .iter()
             .all(|issue| issue.rule == LintRule::Cps || issue.rule == LintRule::TooShort);
 
-        reflow::reflow(&mut cues, &netflix_options())?;
+        let options = netflix_options();
+        let original = cues.clone();
+        reflow::reflow(&mut cues, &options)?;
+        let reflowed = cues.clone();
         for detected in LintReport::new(&cues, &config).issues {
             // Line, duration and line-count limits are never negotiable: the
             // review finding is precisely that reflow used to overflow them.
-            prop_assert!(!matches!(
-                detected.rule,
-                LintRule::LineLength | LintRule::TooManyLines | LintRule::TooLong
-            ));
+            prop_assert!(
+                !matches!(detected.rule, LintRule::LineLength | LintRule::TooLong),
+                "{detected:?} in {:?}", cues
+            );
+            // Item 4 (2026-12 plan): parts must stay inside the source cue's
+            // own interval and last at least `min_duration` each. A source
+            // cue too short for two such parts is kept whole, with all its
+            // lines, and `lint` reports it. Only that cue may exceed the line
+            // count; the old assertion forbade it unconditionally and so
+            // required the 1 ms flash cues the plan reports as a bug.
+            if detected.rule == LintRule::TooManyLines {
+                // (Whether the source really was too short is checked on
+                // back-to-back cues, where the effective interval is known,
+                // in `reflow_parts_of_adjacent_cues_never_overlap`.)
+                let output = &reflowed[detected.cue - 1];
+                prop_assert!(
+                    original.iter().any(|source| source.start <= output.start
+                        && ops::word_tokens(&source.text) == ops::word_tokens(&output.text)),
+                    "{detected:?} on a cue that is not an unsplit source cue: {output:?}"
+                );
+            }
             // Design finding: a CPS extension may use only the gap before the
             // next source cue. When that gap is physically too small, later
             // cues must not be moved and `lint` reports the violation instead
@@ -303,6 +362,52 @@ proptest! {
         // The exact "never move a later source cue" assertion lives in the
         // dedicated `cps_extension_never_moves_a_later_cue_start` regression.
         prop_assert!(cues.windows(2).all(|pair| pair[0].start <= pair[1].start));
+    }
+
+    #[test]
+    fn reflow_parts_of_adjacent_cues_never_overlap(mut cues in adjacent_cue_set()) {
+        // Item 4 (2026-12 plan): the next source cue may start exactly where
+        // the current one ends. Split parts must not overlap it, and no part
+        // may be shorter than `min_duration` unless it is an unsplit source
+        // cue (which keeps its own timing and is left for `lint`).
+        let options = netflix_options();
+        let original = cues.clone();
+        reflow::reflow(&mut cues, &options)?;
+        for pair in cues.windows(2) {
+            prop_assert!(pair[0].end <= pair[1].start, "overlap: {pair:?}");
+        }
+        for output in &cues {
+            let index = original
+                .iter()
+                .rposition(|source| source.start <= output.start)
+                .expect("every part starts inside a source cue");
+            // The gap repair pulls a source end back to the next start minus
+            // the minimum gap; cues here are long enough that it never has
+            // to move a start.
+            let mut source = original[index].clone();
+            if let Some(next) = original.get(index + 1) {
+                let latest = next.start.as_rational() - options.min_gap.as_rational();
+                if source.end.as_rational() > latest {
+                    source.end = Time::from_rational_seconds(latest);
+                }
+            }
+            let unsplit = source.start == output.start
+                && ops::word_tokens(&source.text) == ops::word_tokens(&output.text);
+            if unsplit {
+                let lines = output.text.lines().count();
+                if lines > options.max_lines {
+                    let parts = lines.div_ceil(options.max_lines);
+                    prop_assert!(too_short_to_split(&source, parts, &options),
+                        "{output:?} kept whole although {source:?} fits {parts} parts");
+                }
+            } else {
+                prop_assert!(output.start >= source.start && output.end <= source.end,
+                    "part leaves its source interval: {output:?} from {source:?}");
+                let length = output.end.as_rational() - output.start.as_rational();
+                prop_assert!(length >= options.min_duration.as_rational(),
+                    "part shorter than min_duration: {output:?}");
+            }
+        }
     }
 
     #[test]

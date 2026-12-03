@@ -277,15 +277,129 @@ fn pure_cp1252_file_is_still_reported_as_windows_1252() {
 
 #[test]
 fn lint_overlap_values_are_reported_in_seconds_like_every_other_rule() {
-    // Cue 1 ends at 2.000 s, cue 2 starts at 1.500 s. `value` is the observed
-    // start and `limit` the previous end, both in SECONDS as for CPS/gap
-    // issues. The old code wrote 1500.0 / 2000.0 (milliseconds) here while
-    // every other rule used seconds.
+    // Cue 1 ends at 2.000 s, cue 2 starts at 1.500 s. Values are in SECONDS
+    // as for CPS/gap issues. The old code wrote 1500.0 / 2000.0 (milliseconds)
+    // here while every other rule used seconds.
+    //
+    // Item 4 (2026-12 plan): `value` is the overlap length, 2.000 - 1.500 =
+    // 0.5 s, and `limit` is 0 (no overlap is allowed). The previous assertion
+    // expected value = start (1.5) and limit = previous end (2.0), which
+    // printed "value: 4.000, limit: 4.001" for a 1 ms overlap: meaningless.
     let config = LintConfig::netflix_ptbr(FrameRate::FPS_24, false).unwrap();
     let report =
         LintReport::new(&[cue(1_000, 2_000, "Primeira"), cue(1_500, 3_000, "Segunda")], &config);
     let overlap =
         report.issues.iter().find(|issue| issue.rule == LintRule::Overlap).expect("overlap issue");
-    assert!((overlap.value - 1.5).abs() < 1e-9, "value in seconds: {overlap:?}");
-    assert!((overlap.limit - 2.0).abs() < 1e-9, "limit in seconds: {overlap:?}");
+    assert!((overlap.value - 0.5).abs() < 1e-9, "overlap length in seconds: {overlap:?}");
+    assert!(overlap.limit.abs() < 1e-9, "limit is zero: {overlap:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Item 4 (2026-12 plan): reflow splits inside the source interval and never
+// strands an article at the end of a line
+// ---------------------------------------------------------------------------
+
+const ITEM4_TEXT: &str = "Eu não sei se você percebeu, mas o cachorro da vizinha comeu todo o \
+                          bolo de chocolate que a gente fez ontem.";
+
+/// The plan's evidence input: a 108-character cue at 1.000 -> 4.000 followed
+/// by a cue at 4.000, reflowed with `--preset netflix-ptbr --fps 25`.
+fn item4_reflowed() -> Vec<PlainCue> {
+    assert_eq!(visible_char_count(ITEM4_TEXT), 108);
+    let mut cues = vec![cue(1_000, 4_000, ITEM4_TEXT), cue(4_000, 5_000, "Rápido!")];
+    let options = ReflowOptions::new(Preset::NetflixPtBr, FrameRate::FPS_25).unwrap();
+    reflow::reflow(&mut cues, &options).unwrap();
+    cues
+}
+
+fn item4_lines(cues: &[PlainCue]) -> Vec<String> {
+    cues.iter()
+        .filter(|cue| !cue.text.contains("Rápido"))
+        .flat_map(|cue| cue.text.lines().map(str::to_owned).collect::<Vec<_>>())
+        .collect()
+}
+
+#[test]
+fn reflow_split_stays_inside_the_original_interval() {
+    let cues = item4_reflowed();
+    let next = cues.iter().find(|cue| cue.text == "Rápido!").expect("next cue");
+    // The following cue is never moved.
+    assert_eq!(next.start, Time::from_millis(4_000));
+    assert_eq!(next.end, Time::from_millis(5_000));
+    let parts: Vec<&PlainCue> = cues.iter().filter(|cue| cue.text != "Rápido!").collect();
+    assert!(parts.len() >= 2, "108 characters need more than one 2x42 cue: {parts:?}");
+    for part in &parts {
+        assert!(Time::from_millis(1_000) <= part.start, "{part:?}");
+        assert!(part.start < part.end, "{part:?}");
+        assert!(part.end <= Time::from_millis(4_000), "{part:?}");
+        assert!(part.start < next.start, "a part starts at or after the next cue: {part:?}");
+    }
+    for pair in parts.windows(2) {
+        assert!(pair[0].end <= pair[1].start, "parts overlap: {pair:?}");
+    }
+    let words: Vec<String> = parts.iter().flat_map(|cue| ops::word_tokens(&cue.text)).collect();
+    assert_eq!(words, ops::word_tokens(ITEM4_TEXT));
+}
+
+#[test]
+fn reflow_output_is_lint_clean_on_this_input() {
+    let cues = item4_reflowed();
+    let config = LintConfig::netflix_ptbr(FrameRate::FPS_25, false).unwrap();
+    let report = LintReport::new(&cues, &config);
+    for issue in &report.issues {
+        assert!(
+            !matches!(
+                issue.rule,
+                LintRule::Overlap
+                    | LintRule::TooShort
+                    | LintRule::LineLength
+                    | LintRule::TooManyLines
+            ),
+            "{issue:?} in {cues:?}"
+        );
+    }
+}
+
+#[test]
+fn reflow_never_ends_a_line_with_an_article() {
+    // Portuguese articles and prepositions (and their contractions) that must
+    // stay on the same line as the word they introduce. Written out here,
+    // independently of the list inside reflow.rs.
+    const FORBIDDEN_LAST_WORDS: &[&str] = &[
+        "o", "a", "os", "as", "um", "uma", "uns", "umas", "de", "da", "do", "das", "dos", "em",
+        "no", "na", "nos", "nas", "ao", "aos", "à", "às", "por", "para", "com", "sem", "num",
+        "numa",
+    ];
+    let lines = item4_lines(&item4_reflowed());
+    assert!(lines.len() >= 3, "{lines:?}");
+    for line in &lines {
+        let last = line.split_whitespace().last().unwrap_or_default().to_lowercase();
+        assert!(
+            !FORBIDDEN_LAST_WORDS.contains(&last.as_str()),
+            "line ends with {last:?}: {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn reflow_prefers_breaking_after_comma() {
+    // Hand-derived (42 characters per line, two lines per cue): the text
+    // needs three lines. Breaking after "percebeu," (28 chars) leaves
+    // "mas o cachorro da vizinha comeu todo" (36) and
+    // "o bolo de chocolate que a gente fez ontem." (42): every line fits,
+    // no line ends with an article or preposition, and the first break is
+    // at the comma. Guide I.11 ranks a break after punctuation above line
+    // balance, so this packing must win over e.g. "... percebeu, mas" /
+    // "o cachorro da vizinha comeu todo o bolo" / "de chocolate ...", which
+    // also fits but does not break at the comma.
+    let lines = item4_lines(&item4_reflowed());
+    assert_eq!(
+        lines,
+        vec![
+            "Eu não sei se você percebeu,".to_owned(),
+            "mas o cachorro da vizinha comeu todo".to_owned(),
+            "o bolo de chocolate que a gente fez ontem.".to_owned(),
+        ]
+    );
+    assert!(lines[0].ends_with("percebeu,"));
 }

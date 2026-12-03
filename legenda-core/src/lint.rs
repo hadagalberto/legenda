@@ -192,8 +192,10 @@ pub fn lint(cues: &[PlainCue], config: &LintConfig) -> Vec<LintIssue> {
                     number,
                     LintRule::Overlap,
                     "cue overlaps the previous cue",
-                    cue.start.as_secs_f64(),
-                    end.as_secs_f64(),
+                    // The overlap length in seconds; any overlap is a
+                    // violation, so the limit is zero.
+                    end.as_secs_f64() - cue.start.as_secs_f64(),
+                    0.0,
                 ));
             } else if let Ok(gap) = cue.start.as_rational().checked_sub(end.as_rational()) {
                 if gap < config.min_gap.as_rational() {

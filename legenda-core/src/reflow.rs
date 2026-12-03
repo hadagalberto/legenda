@@ -110,6 +110,13 @@ pub fn ceil_millis(time: Time) -> Result<Time> {
     Ok(Time::from_millis(ceiled))
 }
 
+/// Rounds a time down to a whole millisecond.
+fn floor_millis(time: Time) -> Time {
+    let millis = time.as_millis();
+    let denominator = i64::try_from(millis.den()).unwrap_or(i64::MAX);
+    Time::from_millis(millis.num().div_euclid(denominator))
+}
+
 /// A word with the inline markup that belongs immediately before and after it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WordPiece {
@@ -228,28 +235,43 @@ const AUXILIARIES: &[&str] = &[
     "poder", "dever", "querer", "ir", "vou", "vai", "vamos", "era", "foi", "foram", "são",
 ];
 
-fn break_score(previous: &str, next: &str, left: usize, right: usize, words_on_top: usize) -> i32 {
+/// A line break after an article or preposition separates it from its noun,
+/// which the guide forbids. The penalty is larger than any combination of the
+/// other terms, so such a break is only chosen when no other break fits.
+const FORBIDDEN_BREAK: i32 = 1_000;
+
+/// Preference for breaking a line at this word boundary, independent of line
+/// lengths: positive after punctuation and before a preposition or
+/// conjunction, strongly negative after an article or preposition and
+/// negative after an auxiliary, pronoun or negation.
+fn boundary_score(previous: &str, next: &str) -> i32 {
     let previous_bare = bare(previous);
     let next_bare = bare(next);
     let mut score = 0;
 
+    // Guide I.11: break after punctuation. It outranks line balance.
     if previous
         .trim_end()
         .ends_with(['.', ',', ';', ':', '!', '?', '…', '"', '\u{201d}', '\u{2019}', '\u{2026}'])
     {
-        score += 6;
+        score += 12;
     }
     if in_list(&next_bare, PREPOSITIONS) || in_list(&next_bare, CONJUNCTIONS) {
         score += 4;
     }
-    // Never split a noun from its article/adjective, a verb from its subject
-    // pronoun, or a verb from an auxiliary/reflexive pronoun/negation.
-    if in_list(&previous_bare, ARTICLES)
-        || in_list(&previous_bare, PREPOSITIONS)
-        || in_list(&previous_bare, AUXILIARIES)
-    {
+    // Never split a noun from its article, or a preposition from its object.
+    if in_list(&previous_bare, ARTICLES) || in_list(&previous_bare, PREPOSITIONS) {
+        score -= FORBIDDEN_BREAK;
+    }
+    // Avoid splitting a verb from an auxiliary, reflexive pronoun or negation.
+    if in_list(&previous_bare, AUXILIARIES) {
         score -= 12;
     }
+    score
+}
+
+fn break_score(previous: &str, next: &str, left: usize, right: usize, words_on_top: usize) -> i32 {
+    let mut score = boundary_score(previous, next);
     // Prefer bottom-heavy (pyramid) subtitles and balanced line lengths.
     if left <= right {
         score += 2;
@@ -285,52 +307,73 @@ fn best_break(pieces: &[WordPiece], start: usize, max_chars: usize) -> Option<us
     best.map(|(boundary, _)| boundary)
 }
 
-/// Chooses the rightmost break whose left side still fits, preferring a
-/// linguistic boundary on ties. Used when more than two lines are needed and
-/// [`best_break`] (which requires *both* sides to fit) has no candidate.
-fn greedy_break(pieces: &[WordPiece], start: usize, max_chars: usize) -> Option<usize> {
-    let mut best: Option<(usize, i32, usize)> = None;
-    for boundary in start + 1..pieces.len() {
-        let left = span_length(&pieces[start..boundary]);
-        if left > max_chars {
-            break;
-        }
-        let right = span_length(&pieces[boundary..]);
-        let score = break_score(
-            &pieces[boundary - 1].word,
-            &pieces[boundary].word,
-            left,
-            right,
-            boundary - start,
-        );
-        if best.is_none_or(|(best_left, best_score, _)| (left, score) > (best_left, best_score)) {
-            best = Some((left, score, boundary));
-        }
-    }
-    best.map(|(_, _, boundary)| boundary)
-}
+/// Cost of one more line in [`pack_lines_optimal`]. It exceeds any bonus a
+/// single break can earn, so the fewest lines always win, but it is smaller
+/// than [`FORBIDDEN_BREAK`]: an extra line is better than a split article.
+const LINE_COST: i64 = 100;
 
 /// Packs word pieces into visual lines. Unlike the old `wrap`, overflow is
 /// never appended to the final line: a long cue produces more lines, which
 /// the caller then splits across cues. Each line is within `max_chars`
 /// whenever the longest individual word allows it.
+///
+/// Text that fits on two lines is split at the best-balanced linguistic
+/// break ([`best_break`]). Longer text is packed by [`pack_lines_optimal`],
+/// which minimises the number of lines first and then prefers breaks after
+/// punctuation and never after an article or preposition when it can avoid
+/// it. A greedy left-to-right packing cannot do that: it filled line one up
+/// to "... percebeu, mas o" and stranded the article.
 fn pack_lines(pieces: &[WordPiece], max_chars: usize) -> Vec<Vec<WordPiece>> {
     if pieces.is_empty() {
         return Vec::new();
     }
-    let mut lines = Vec::new();
-    let mut start = 0;
-    while start < pieces.len() {
-        if span_length(&pieces[start..]) <= max_chars {
-            lines.push(pieces[start..].to_vec());
-            break;
-        }
-        let boundary = best_break(pieces, start, max_chars)
-            .or_else(|| greedy_break(pieces, start, max_chars))
-            .unwrap_or(start + 1);
-        lines.push(pieces[start..boundary].to_vec());
-        start = boundary;
+    if span_length(pieces) <= max_chars {
+        return vec![pieces.to_vec()];
     }
+    if let Some(boundary) = best_break(pieces, 0, max_chars) {
+        return vec![pieces[..boundary].to_vec(), pieces[boundary..].to_vec()];
+    }
+    pack_lines_optimal(pieces, max_chars)
+}
+
+/// Minimum-cost line breaking by dynamic programming over word boundaries.
+///
+/// The cost of a packing is `LINE_COST` per line minus the
+/// [`boundary_score`] of every break. A single word longer than `max_chars`
+/// gets a line of its own.
+fn pack_lines_optimal(pieces: &[WordPiece], max_chars: usize) -> Vec<Vec<WordPiece>> {
+    let count = pieces.len();
+    // best[i] = (cost, start of the last line) of the best packing of the
+    // first `i` words.
+    let mut best: Vec<Option<(i64, usize)>> = vec![None; count + 1];
+    best[0] = Some((0, 0));
+    for end in 1..=count {
+        let break_cost = if end < count {
+            -i64::from(boundary_score(&pieces[end - 1].word, &pieces[end].word))
+        } else {
+            0
+        };
+        for start in (0..end).rev() {
+            if start + 1 < end && span_length(&pieces[start..end]) > max_chars {
+                break;
+            }
+            let Some((previous, _)) = best[start] else {
+                continue;
+            };
+            let cost = previous + LINE_COST + break_cost;
+            if best[end].is_none_or(|(current, _)| cost < current) {
+                best[end] = Some((cost, start));
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    let mut end = count;
+    while end > 0 {
+        let (_, start) = best[end].expect("every prefix has a packing");
+        lines.push(pieces[start..end].to_vec());
+        end = start;
+    }
+    lines.reverse();
     lines
 }
 
@@ -372,64 +415,131 @@ fn page_pieces(pieces: Vec<WordPiece>, words_per_page: usize) -> Vec<Vec<WordPie
     pieces.chunks(words_per_page).map(|chunk| chunk.to_vec()).collect()
 }
 
+/// Places a single (unsplit) cue: the source start is kept, and the end may
+/// grow into the free time before the next source cue (never past `limit`,
+/// the next source start minus one minimum gap) to meet the minimum duration
+/// and reading speed. Any requirement that cannot be met inside that budget
+/// is left for `lint` to report instead of moving the following subtitle.
+fn place_single(
+    cue: &PlainCue,
+    text: String,
+    limit: Option<Time>,
+    options: &ReflowOptions,
+) -> Result<PlainCue> {
+    let start = cue.start;
+    let characters = visible_char_count(&text);
+    let reading_time = Rational::from_int(i64::try_from(characters).unwrap_or(i64::MAX))
+        .checked_div(options.max_cps)?;
+    let min_duration = options.min_duration.as_rational();
+    let required = ceil_millis(Time::from_rational_seconds(reading_time.max(min_duration)))?;
+    let required_end = time_add(start, required.as_rational())?;
+    let mut end = if cue.end > required_end { cue.end } else { required_end };
+    // Extending for reading speed must not create a `too_long` cue.
+    let longest = time_add(start, options.max_duration.as_rational())?;
+    if end > longest {
+        end = longest.max(cue.end);
+    }
+    if let Some(limit) = limit {
+        if end > limit {
+            end = limit.max(cue.end);
+        }
+    }
+    if end <= start {
+        end = Time::from_millis(start.as_millis().round() + 1);
+    }
+    Ok(PlainCue { start, end, text, ..cue.clone() })
+}
+
+/// Splits `duration` into one share per weight, proportional to the weights
+/// but never below `minimum` (water filling): shares that would fall below
+/// the minimum are pinned to it and the rest is redistributed. The caller
+/// guarantees `duration >= minimum * weights.len()`.
+fn proportional_shares(
+    duration: Rational,
+    weights: &[usize],
+    minimum: Rational,
+) -> Result<Vec<Rational>> {
+    let mut pinned = vec![false; weights.len()];
+    loop {
+        let pinned_count = pinned.iter().filter(|value| **value).count();
+        let pinned_total =
+            minimum.checked_mul(Rational::from_int(i64::try_from(pinned_count).unwrap_or(0)))?;
+        let free = duration.checked_sub(pinned_total)?;
+        let free_weight: usize =
+            weights.iter().zip(&pinned).filter(|(_, pin)| !**pin).map(|(weight, _)| weight).sum();
+        let free_weight = Rational::from_int(i64::try_from(free_weight.max(1)).unwrap_or(1));
+        let mut shares = Vec::with_capacity(weights.len());
+        let mut newly_pinned = false;
+        for (index, weight) in weights.iter().enumerate() {
+            if pinned[index] {
+                shares.push(minimum);
+                continue;
+            }
+            let weight = Rational::from_int(i64::try_from(*weight).unwrap_or(i64::MAX));
+            let share = free.checked_mul(weight)?.checked_div(free_weight)?;
+            if share < minimum {
+                pinned[index] = true;
+                newly_pinned = true;
+            }
+            shares.push(share);
+        }
+        if !newly_pinned {
+            return Ok(shares);
+        }
+    }
+}
+
 /// Distributes a source cue's interval across its already-wrapped texts.
 ///
-/// The source start is kept. Sub-cues get the minimum gap between them, and
-/// their ends may extend into the free time before the *next source cue* but
-/// never past `limit` (the next source start minus one minimum gap). Any
-/// reading-speed requirement that cannot be met inside that budget is left
-/// for `lint` to report instead of moving the following subtitle out of sync.
+/// Every part stays inside the source cue's own interval `[start, end]`:
+/// parts get time proportional to their visible characters, at least the
+/// minimum duration each, with the minimum gap between them. A part never
+/// starts at or after the next source cue. When the interval is too short
+/// for that many parts of the minimum duration, the cue is kept whole (with
+/// all its lines) and `lint` reports it, instead of creating flash cues
+/// shorter than the minimum duration.
 fn regroup_texts(
     cue: &PlainCue,
     texts: Vec<String>,
     limit: Option<Time>,
     options: &ReflowOptions,
 ) -> Result<Vec<PlainCue>> {
-    if texts.is_empty() {
+    let count = texts.len();
+    if count == 0 {
         return Ok(Vec::new());
     }
-    let weights: Vec<usize> = texts.iter().map(|text| visible_char_count(text).max(1)).collect();
-    let total: usize = weights.iter().sum();
-    let duration = cue.end.as_rational().checked_sub(cue.start.as_rational())?;
-    let gap = options.min_gap.as_rational();
-    let min_duration = options.min_duration.as_rational();
-    let count = texts.len();
-    let mut cursor = cue.start;
-    let mut result = Vec::with_capacity(count);
+    if count == 1 {
+        let text = texts.into_iter().next().unwrap_or_default();
+        return Ok(vec![place_single(cue, text, limit, options)?]);
+    }
 
-    for (index, (text, weight)) in texts.into_iter().zip(weights).enumerate() {
-        let proportional_end = if index + 1 == count {
+    let parts = Rational::from_int(i64::try_from(count).unwrap_or(i64::MAX));
+    let gaps = Rational::from_int(i64::try_from(count - 1).unwrap_or(i64::MAX));
+    // Whole milliseconds, so the serialised parts keep the minimum.
+    let minimum = ceil_millis(options.min_duration)?.as_rational();
+    let gap = options.min_gap.as_rational();
+    let duration = cue.end.as_rational().checked_sub(cue.start.as_rational())?;
+    let available = duration.checked_sub(gap.checked_mul(gaps)?)?;
+    if available < minimum.checked_mul(parts)? {
+        let separator = if options.max_lines == 1 { " " } else { "\n" };
+        return Ok(vec![place_single(cue, texts.join(separator), limit, options)?]);
+    }
+
+    let weights: Vec<usize> = texts.iter().map(|text| visible_char_count(text).max(1)).collect();
+    let shares = proportional_shares(available, &weights, minimum)?;
+    let mut result = Vec::with_capacity(count);
+    let mut start = cue.start;
+    for (index, (text, share)) in texts.into_iter().zip(shares).enumerate() {
+        let end = if index + 1 == count {
             cue.end
         } else {
-            let fraction =
-                Rational::from_int(weight as i64).checked_div(Rational::from_int(total as i64))?;
-            time_add(cue.start, duration.checked_mul(fraction)?)?
+            // Round down to the millisecond grid: the share is at least the
+            // whole-millisecond minimum and the last part absorbs the
+            // remainder, so no part drops below the minimum.
+            floor_millis(time_add(start, share)?)
         };
-        let start = if index == 0 { cue.start } else { cursor };
-
-        let characters = visible_char_count(&text);
-        let reading_time = Rational::from_int(characters as i64).checked_div(options.max_cps)?;
-        let required = ceil_millis(Time::from_rational_seconds(reading_time.max(min_duration)))?;
-        let required_end = time_add(start, required.as_rational())?;
-        let mut end = if proportional_end > required_end { proportional_end } else { required_end };
-
-        // Never cross the next source cue's start. This is the design fix for
-        // the CPS extension that used to shift every later cue forward.
-        if let Some(limit) = limit {
-            if end > limit {
-                end = limit;
-            }
-        }
-        if end <= start {
-            let next_ms = Time::from_millis(start.as_millis().num() + 1);
-            end = match limit {
-                Some(limit) if limit > start && limit < next_ms => limit,
-                _ => next_ms,
-            };
-        }
-
         result.push(PlainCue { start, end, text, ..cue.clone() });
-        cursor = time_add(end, gap)?;
+        start = time_add(end, gap)?;
     }
     Ok(result)
 }
