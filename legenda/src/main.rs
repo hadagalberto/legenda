@@ -18,7 +18,7 @@ use legenda_core::ops::{self, FrameRate};
 use legenda_core::reflow::{self, Preset};
 use legenda_core::time::Time;
 use legenda_core::transcript;
-use legenda_core::{ass, convert, Error, Format, Subtitle};
+use legenda_core::{ass, convert, Error, Format, ParseOptions, Subtitle};
 
 /// Set once a subtitle has been written to standard output, so that status
 /// messages printed afterwards go to standard error instead.
@@ -62,6 +62,7 @@ fn run() -> i32 {
 
 fn execute() -> Result<i32> {
     let cli = Cli::parse();
+    STRICT_PARSING.store(cli.strict, Ordering::Relaxed);
     let output_format = cli.output_format.as_deref().map(parse_format_name).transpose()?;
     match cli.command {
         Command::Convert { input, output, from, to } => {
@@ -78,7 +79,7 @@ fn execute() -> Result<i32> {
                     None => ops::output_format_from_path(&source_format, &output)?,
                 },
             };
-            let subtitle = Subtitle::decode(&bytes, source_format)?;
+            let subtitle = Subtitle::decode_with(&bytes, source_format, parse_options())?;
             let converted = convert::convert(&subtitle, target_format)?;
             write_bytes(&output, &converted.encode()?)?;
             status!(
@@ -95,7 +96,7 @@ fn execute() -> Result<i32> {
                 None => Format::detect(&bytes, &input)?,
             };
             let (_, encoding_name) = encoding::decode(&bytes);
-            let subtitle = Subtitle::decode(&bytes, detected)?;
+            let subtitle = Subtitle::decode_with(&bytes, detected, parse_options())?;
             let cues = subtitle.plain_cues()?;
             let first = cues.first().map(|cue| cue.start.to_string()).unwrap_or_default();
             let last = cues.last().map(|cue| cue.end.to_string()).unwrap_or_default();
@@ -343,6 +344,13 @@ fn execute() -> Result<i32> {
     Ok(0)
 }
 
+/// Set from `--strict` before any input is read.
+static STRICT_PARSING: AtomicBool = AtomicBool::new(false);
+
+fn parse_options() -> ParseOptions {
+    ParseOptions { strict: STRICT_PARSING.load(Ordering::Relaxed) }
+}
+
 /// `-` stands for standard input or standard output.
 fn is_stdio(path: &Path) -> bool {
     path.as_os_str() == "-"
@@ -380,7 +388,7 @@ fn read_subtitle(path: &Path, format: Option<&str>) -> Result<(Subtitle, Format)
         Some(name) => parse_format_name(name)?,
         None => Format::detect(&bytes, path)?,
     };
-    Ok((Subtitle::decode(&bytes, detected)?, detected))
+    Ok((Subtitle::decode_with(&bytes, detected, parse_options())?, detected))
 }
 
 fn write_subtitle(path: &Path, subtitle: &Subtitle, format: Option<Format>) -> Result<()> {

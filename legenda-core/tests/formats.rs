@@ -10,7 +10,7 @@ use legenda_core::error::Error;
 use legenda_core::srt;
 use legenda_core::time::Time;
 use legenda_core::vtt::{self, VttBlock};
-use legenda_core::{Format, Subtitle};
+use legenda_core::{warnings, Format, ParseOptions, Subtitle};
 
 fn fixture_path(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join(name)
@@ -433,4 +433,71 @@ fn ass_name_becomes_vtt_voice() {
     let document = Subtitle::decode(input.as_bytes(), Format::Ass).unwrap();
     let vtt = encoded(&convert::convert(&document, Format::Vtt).unwrap());
     assert!(vtt.contains("00:00:02.000\n<v Ana>Oi &amp; tchau</v>\n"), "{vtt}");
+}
+
+// ---------------------------------------------------------------------------
+// Item 6 (2026-12 plan): one malformed block no longer aborts the whole file
+// ---------------------------------------------------------------------------
+
+#[test]
+fn tolerant_parse_skips_bad_block_and_warns() {
+    // Block 2 of the fixture uses `->` instead of `-->`, a real-world typo.
+    // Players and ffmpeg keep the other cues, so the parser does too.
+    let _ = warnings::take();
+    let document = as_srt(decode_fixture("srt_one_bad_block.srt", Format::Srt));
+    let texts: Vec<&str> = document.cues.iter().map(|cue| cue.text.as_str()).collect();
+    assert_eq!(texts, ["Primeira fala", "Terceira fala"]);
+    assert_eq!(document.cues[1].start, Time::from_millis(5_000));
+    let warnings = warnings::take();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    // Block 2 starts on line 5 of the fixture: "1", timing, text, blank, "2".
+    assert_eq!(warnings[0], "skipped block 2 (line 5): no '-->' timing line");
+}
+
+#[test]
+fn strict_parse_still_fails() {
+    let _ = warnings::take();
+    let error = Subtitle::decode_with(
+        &fixture_bytes("srt_one_bad_block.srt"),
+        Format::Srt,
+        ParseOptions::STRICT,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("block 2 has no '-->' timestamp line"), "{error}");
+    assert!(warnings::take().is_empty());
+}
+
+#[test]
+fn tolerant_vtt_parse_discards_a_cue_with_an_unparseable_timing_line() {
+    // WebVTT parsing algorithm: a cue whose timings cannot be collected is
+    // discarded, and parsing continues with the next block.
+    let _ = warnings::take();
+    let input = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nUm\n\n\
+                 00:00:03.000 --> 00:00:xx.000\nDois\n\n00:00:05.000 --> 00:00:06.000\nTrês\n";
+    let document = Subtitle::decode(input.as_bytes(), Format::Vtt).unwrap();
+    let texts: Vec<String> =
+        document.plain_cues().unwrap().into_iter().map(|cue| cue.text).collect();
+    assert_eq!(texts, ["Um", "Três"]);
+    let warnings = warnings::take();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    // Line 1 "WEBVTT", 2 blank, 3-4 first cue, 5 blank, 6 the bad timing line.
+    assert!(
+        warnings[0].starts_with("skipped block 2 (line 6): unparseable timing line"),
+        "{warnings:?}"
+    );
+    assert!(Subtitle::decode_with(input.as_bytes(), Format::Vtt, ParseOptions::STRICT).is_err());
+}
+
+#[test]
+fn tolerant_parse_reports_bad_timestamps_with_their_line() {
+    let _ = warnings::take();
+    let input = "1\n00:00:01,000 --> 00:00:02,000\nUm\n\n2\n00:00:61,000 --> 00:00:62,000\nDois\n";
+    let document = as_srt(Subtitle::decode(input.as_bytes(), Format::Srt).unwrap());
+    assert_eq!(document.cues.len(), 1);
+    let warnings = warnings::take();
+    // The bad timing line is line 6.
+    assert!(
+        warnings[0].starts_with("skipped block 2 (line 6): unparseable timing line"),
+        "{warnings:?}"
+    );
 }

@@ -1,8 +1,10 @@
 //! Tolerant SubRip parser and strict writer.
 
-use crate::error::{parse_error, Result};
-use crate::text_util::{clean_lines, normalize_newlines, split_blocks};
+use crate::error::{parse_error, Error, Result};
+use crate::model::ParseOptions;
+use crate::text_util::{clean_lines, normalize_newlines, split_blocks_with_lines};
 use crate::time::Time;
+use crate::warnings;
 
 /// A single SRT cue. The index is always present: the tolerant parser assigns
 /// sequential numbers to cues whose index was omitted in the source file.
@@ -20,22 +22,43 @@ pub struct SrtDocument {
     pub cues: Vec<SrtCue>,
 }
 
-/// Parses SRT text.
+/// Parses SRT text with the default, tolerant [`ParseOptions`].
 ///
 /// Tolerated quirks: UTF-8 BOM, LF/CRLF/CR line endings, missing indices,
 /// `,` or `.` millisecond separators, extra blank lines, and coordinates
-/// after the end timestamp. Inline markup is preserved verbatim.
+/// after the end timestamp. Inline markup is preserved verbatim. A block
+/// without a valid timing line is skipped with a warning, as players do,
+/// unless no cue survives.
 pub fn parse(input: &str) -> Result<SrtDocument> {
+    parse_with(input, ParseOptions::default())
+}
+
+/// Parses SRT text. With `options.strict` the first malformed block is an
+/// error; otherwise it is skipped with a warning naming the block and line.
+pub fn parse_with(input: &str, options: ParseOptions) -> Result<SrtDocument> {
     let normalised = normalize_newlines(input);
     let mut cues = Vec::new();
+    let mut first_error = None;
 
-    for (block_number, block) in split_blocks(&normalised).iter().enumerate() {
+    for (block_number, (line_number, block)) in
+        split_blocks_with_lines(&normalised).iter().enumerate()
+    {
         let lines = clean_lines(block);
         let Some(timestamp_index) = lines.iter().position(|line| line.contains("-->")) else {
-            return Err(parse_error(
+            let error = parse_error(
                 "SRT",
                 format!("block {} has no '-->' timestamp line", block_number + 1),
-            ));
+            );
+            skip_block(
+                &options,
+                &mut first_error,
+                error,
+                format!(
+                    "skipped block {} (line {line_number}): no '-->' timing line",
+                    block_number + 1
+                ),
+            )?;
+            continue;
         };
 
         let head = &lines[..timestamp_index];
@@ -48,7 +71,18 @@ pub fn parse(input: &str) -> Result<SrtDocument> {
             (None, head.to_vec())
         };
 
-        let (start, end) = parse_timestamp_line(&lines[timestamp_index])?;
+        let (start, end) = match parse_timestamp_line(&lines[timestamp_index]) {
+            Ok(times) => times,
+            Err(error) => {
+                let message = format!(
+                    "skipped block {} (line {}): unparseable timing line ({error})",
+                    block_number + 1,
+                    line_number + timestamp_index
+                );
+                skip_block(&options, &mut first_error, error, message)?;
+                continue;
+            }
+        };
 
         let mut text_lines = leading_text;
         text_lines.extend_from_slice(&lines[timestamp_index + 1..]);
@@ -67,7 +101,30 @@ pub fn parse(input: &str) -> Result<SrtDocument> {
         });
     }
 
+    if cues.is_empty() {
+        if let Some(error) = first_error {
+            // Nothing parsed: this is not a damaged subtitle but not a
+            // subtitle at all, so report the first problem as an error.
+            return Err(error);
+        }
+    }
     Ok(SrtDocument { cues })
+}
+
+/// In strict mode returns `error`. In tolerant mode records `warning`,
+/// remembers the first error (reported if no cue survives) and continues.
+pub(crate) fn skip_block(
+    options: &ParseOptions,
+    first_error: &mut Option<Error>,
+    error: Error,
+    warning: String,
+) -> Result<()> {
+    if options.strict {
+        return Err(error);
+    }
+    warnings::warn(warning);
+    first_error.get_or_insert(error);
+    Ok(())
 }
 
 fn parse_timestamp_line(line: &str) -> Result<(Time, Time)> {
@@ -159,8 +216,14 @@ mod tests {
 
     #[test]
     fn rejects_block_without_timestamp() {
+        // Item 6 (2026-12 plan): the default parse is now tolerant, but a file
+        // in which no cue survives is still rejected, and strict mode rejects
+        // the bad block itself.
         let error = parse("1\nthis is not a timestamp\n").unwrap_err();
         assert!(error.to_string().contains("no '-->' timestamp line"));
+        let error = parse_with("1\nthis is not a timestamp\n", ParseOptions::STRICT).unwrap_err();
+        assert!(error.to_string().contains("no '-->' timestamp line"));
+        let _ = crate::warnings::take();
     }
 
     #[test]

@@ -29,7 +29,7 @@ pub use burn::{BurnOptions, LibassFilters, SubtitlesFilter};
 pub use error::{Error, Result};
 pub use karaoke::{KaraokeOptions, KaraokePreset};
 pub use lint::{LintConfig, LintIssue, LintReport, LintRule};
-pub use model::{Format, PlainCue, Subtitle};
+pub use model::{Format, ParseOptions, PlainCue, Subtitle};
 pub use ops::FrameRate;
 pub use reflow::Preset as ReflowPreset;
 pub use time::{Rational, Time};

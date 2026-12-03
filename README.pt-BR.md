@@ -107,6 +107,11 @@ detectado pelo conteúdo; `convert` para a saída padrão exige `--to`, e os
 comandos de edição mantêm o formato de entrada. As mensagens de status vão
 para a saída de erro.
 
+Um bloco SRT ou WebVTT danificado (por exemplo, uma linha de tempo escrita
+com `->`) é ignorado com a mensagem `warning: skipped block N (line L): ...`
+e todas as outras falas são mantidas, como fazem os players. Use `--strict`
+para falhar nesse caso.
+
 ```sh
 cat legendas.srt | legenda shift - - --by -2s | legenda convert - - --to vtt > legendas.vtt
 ```

@@ -17,6 +17,10 @@ use clap::{Parser, Subcommand};
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
+    /// Fail on the first malformed SRT/WebVTT block. By default such a block
+    /// is skipped with a warning and every other cue is kept.
+    #[arg(long, global = true)]
+    pub strict: bool,
     /// Explicit output format when the output path has an unknown extension.
     #[arg(long, global = true)]
     pub output_format: Option<String>,

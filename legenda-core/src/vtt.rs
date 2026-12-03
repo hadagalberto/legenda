@@ -4,7 +4,9 @@
 //! survive a parse -> write -> parse round trip unchanged.
 
 use crate::error::{parse_error, Result};
-use crate::text_util::{clean_lines, normalize_newlines, split_blocks};
+use crate::model::ParseOptions;
+use crate::srt::skip_block;
+use crate::text_util::{clean_lines, normalize_newlines, split_blocks_with_lines};
 use crate::time::Time;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,7 +39,16 @@ impl Default for WebVttDocument {
     }
 }
 
+/// Parses WebVTT text with the default, tolerant [`ParseOptions`]: a cue
+/// whose timing line cannot be parsed is discarded with a warning, as the
+/// WebVTT parsing algorithm does, unless no cue survives.
 pub fn parse(input: &str) -> Result<WebVttDocument> {
+    parse_with(input, ParseOptions::default())
+}
+
+/// Parses WebVTT text. With `options.strict` an unparseable timing line is
+/// an error; otherwise that cue is skipped with a warning.
+pub fn parse_with(input: &str, options: ParseOptions) -> Result<WebVttDocument> {
     let normalised = normalize_newlines(input);
     let mut lines = normalised.lines();
 
@@ -48,7 +59,10 @@ pub fn parse(input: &str) -> Result<WebVttDocument> {
     }
 
     let mut header = vec![first.to_owned()];
+    // Lines consumed so far, to report document line numbers in warnings.
+    let mut consumed = 1;
     for line in lines.by_ref() {
+        consumed += 1;
         if line.trim().is_empty() {
             break;
         }
@@ -57,9 +71,32 @@ pub fn parse(input: &str) -> Result<WebVttDocument> {
 
     let remaining: String = lines.collect::<Vec<_>>().join("\n");
     let mut blocks = Vec::new();
-    for block in split_blocks(&remaining) {
+    let mut first_error = None;
+    let mut timed_blocks = 0;
+    for (block_number, (line_number, block)) in
+        split_blocks_with_lines(&remaining).into_iter().enumerate()
+    {
         let cleaned = clean_lines(&block);
-        blocks.push(parse_block(&cleaned)?);
+        match parse_block(&cleaned) {
+            Ok(parsed) => {
+                timed_blocks += usize::from(matches!(parsed, VttBlock::Cue(_)));
+                blocks.push(parsed);
+            }
+            Err(error) => {
+                let timing_line = cleaned.iter().position(|line| line.contains("-->")).unwrap_or(0);
+                let message = format!(
+                    "skipped block {} (line {}): unparseable timing line ({error})",
+                    block_number + 1,
+                    consumed + line_number + timing_line
+                );
+                skip_block(&options, &mut first_error, error, message)?;
+            }
+        }
+    }
+    if timed_blocks == 0 {
+        if let Some(error) = first_error {
+            return Err(error);
+        }
     }
 
     Ok(WebVttDocument { header, blocks })

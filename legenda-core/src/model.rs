@@ -94,6 +94,24 @@ impl PlainCue {
     }
 }
 
+/// How strictly SRT and WebVTT input is parsed.
+///
+/// The default is tolerant, like players and ffmpeg: a block whose timing
+/// line is missing or unparseable is skipped with a warning (see
+/// [`crate::warnings`]) and every other cue is kept. A file in which no cue
+/// survives is still an error. `strict` fails on the first bad block instead.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ParseOptions {
+    pub strict: bool,
+}
+
+impl ParseOptions {
+    /// Fail on the first malformed block.
+    pub const STRICT: Self = Self { strict: true };
+    /// Skip malformed blocks with a warning (the default).
+    pub const TOLERANT: Self = Self { strict: false };
+}
+
 /// A parsed subtitle document in one of the supported formats.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Subtitle {
@@ -103,12 +121,19 @@ pub enum Subtitle {
 }
 
 impl Subtitle {
-    /// Decodes the bytes (including encoding detection) and parses the format.
+    /// Decodes the bytes (including encoding detection) and parses the format
+    /// with the default, tolerant [`ParseOptions`].
     pub fn decode(bytes: &[u8], format: Format) -> Result<Self> {
+        Self::decode_with(bytes, format, ParseOptions::default())
+    }
+
+    /// Like [`Subtitle::decode`], with explicit parse options. ASS parsing is
+    /// structural and is the same in both modes.
+    pub fn decode_with(bytes: &[u8], format: Format, options: ParseOptions) -> Result<Self> {
         let (text, _) = encoding::decode(bytes);
         Ok(match format {
-            Format::Srt => Self::Srt(srt::parse(&text)?),
-            Format::Vtt => Self::Vtt(vtt::parse(&text)?),
+            Format::Srt => Self::Srt(srt::parse_with(&text, options)?),
+            Format::Vtt => Self::Vtt(vtt::parse_with(&text, options)?),
             Format::Ass => Self::Ass(ass::parse(&text)?),
         })
     }

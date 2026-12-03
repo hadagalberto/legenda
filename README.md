@@ -104,6 +104,10 @@ commands compose in pipes. The input format is then detected from the
 content; `convert` to standard output needs `--to`, while the editing
 commands keep the input format. Status messages move to standard error.
 
+A damaged SRT or WebVTT block (for example a timing line written with `->`)
+is skipped with a `warning: skipped block N (line L): ...` message and every
+other cue is kept, as players do. Pass `--strict` to fail on it instead.
+
 ```sh
 cat legendas.srt | legenda shift - - --by -2s | legenda convert - - --to vtt > legendas.vtt
 ```

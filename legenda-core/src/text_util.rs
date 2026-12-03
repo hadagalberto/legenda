@@ -7,25 +7,30 @@ pub(crate) fn normalize_newlines(input: &str) -> String {
 }
 
 /// Splits a document into cue blocks, treating blank (or whitespace-only)
-/// lines as separators and collapsing runs of them into one.
-pub(crate) fn split_blocks(input: &str) -> Vec<String> {
+/// lines as separators and collapsing runs of them into one. Each block comes
+/// with the one-based number of its first line within `input`, for
+/// diagnostics.
+pub(crate) fn split_blocks_with_lines(input: &str) -> Vec<(usize, String)> {
     let mut blocks = Vec::new();
     let mut current = String::new();
+    let mut first_line = 0;
 
-    for line in input.lines() {
+    for (index, line) in input.lines().enumerate() {
         if line.trim().is_empty() {
             if !current.trim().is_empty() {
-                blocks.push(std::mem::take(&mut current));
+                blocks.push((first_line, std::mem::take(&mut current)));
             }
         } else {
-            if !current.is_empty() {
+            if current.is_empty() {
+                first_line = index + 1;
+            } else {
                 current.push('\n');
             }
             current.push_str(line);
         }
     }
     if !current.trim().is_empty() {
-        blocks.push(current);
+        blocks.push((first_line, current));
     }
     blocks
 }

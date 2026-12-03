@@ -375,3 +375,32 @@ fn edits_to_stdout_keep_the_input_format() {
     let stdout = String::from_utf8(result.stdout).unwrap();
     assert!(stdout.starts_with("1\n00:00:00,500 --> 00:00:01,500\n"), "{stdout}");
 }
+
+// ---------------------------------------------------------------------------
+// Item 6 (2026-12 plan): tolerant parsing by default, `--strict` to fail
+// ---------------------------------------------------------------------------
+
+#[test]
+fn one_bad_block_is_skipped_with_a_warning_unless_strict() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../legenda-core/tests/fixtures/srt_one_bad_block.srt");
+    let directory = temp_dir();
+    let output = directory.join("out.srt");
+
+    let result = run(&["shift", fixture.to_str().unwrap(), output.to_str().unwrap(), "--by", "1s"]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(result.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("warning: skipped block 2 (line 5): no '-->' timing line"), "{stderr}");
+    assert_eq!(cue_texts(&output), vec!["Primeira fala".to_owned(), "Terceira fala".to_owned()]);
+
+    let result = run(&[
+        "shift",
+        fixture.to_str().unwrap(),
+        output.to_str().unwrap(),
+        "--by",
+        "1s",
+        "--strict",
+    ]);
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("block 2 has no '-->'"));
+}
