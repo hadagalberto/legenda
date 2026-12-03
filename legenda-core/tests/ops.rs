@@ -460,6 +460,7 @@ fn map_times_rewrites_vtt_inline_timestamps_and_drops_unmapped_ones() {
         .unwrap();
     assert_eq!(
         String::from_utf8(document.encode().unwrap()).unwrap(),
-        "WEBVTT\n\n00:00:01.000 --> 00:00:04.000 line:0\na <00:00:01.500>b c\n\n"
+        // 2026-12 review follow-up: no extra blank line after the last cue.
+        "WEBVTT\n\n00:00:01.000 --> 00:00:04.000 line:0\na <00:00:01.500>b c\n"
     );
 }

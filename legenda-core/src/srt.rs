@@ -174,8 +174,12 @@ pub fn write(document: &SrtDocument) -> String {
         output.push_str(" --> ");
         output.push_str(&cue.end.format_srt());
         output.push('\n');
-        output.push_str(&cue.text);
-        output.push('\n');
+        // An empty cue is only its index and timing; an empty text line
+        // would add a second blank line before the next cue.
+        if !cue.text.is_empty() {
+            output.push_str(&cue.text);
+            output.push('\n');
+        }
     }
     output
 }

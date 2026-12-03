@@ -409,15 +409,19 @@ pub fn map_inline_timestamps(
     Ok(output)
 }
 
+/// Serialises a WebVTT document with LF line endings. Blocks are separated
+/// by one blank line and the file ends with a single newline after the last
+/// block (the WebVTT file body separates blocks with two or more line
+/// terminators; nothing asks for a blank line at the end).
 pub fn write(document: &WebVttDocument) -> String {
     let mut output = String::new();
     for line in &document.header {
         output.push_str(line);
         output.push('\n');
     }
-    output.push('\n');
 
     for block in &document.blocks {
+        output.push('\n');
         match block {
             VttBlock::Cue(cue) => {
                 if let Some(id) = &cue.id {
@@ -432,15 +436,18 @@ pub fn write(document: &WebVttDocument) -> String {
                     output.push_str(&cue.settings);
                 }
                 output.push('\n');
-                output.push_str(&cue.text);
-                output.push('\n');
+                // An empty cue is only its timing line; an empty payload
+                // line would add a second blank line.
+                if !cue.text.is_empty() {
+                    output.push_str(&cue.text);
+                    output.push('\n');
+                }
             }
             VttBlock::Raw(raw) => {
                 output.push_str(raw);
                 output.push('\n');
             }
         }
-        output.push('\n');
     }
     output
 }
@@ -498,6 +505,8 @@ mod tests {
                 text: "Olá".to_owned(),
             })],
         };
-        assert_eq!(write(&document), "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nOlá\n\n");
+        // 2026-12 review follow-up: the file ends after the last cue with one
+        // newline; the old writer appended an extra blank line.
+        assert_eq!(write(&document), "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nOlá\n");
     }
 }
