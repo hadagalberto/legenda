@@ -2,10 +2,12 @@
 //!
 //! These tests run the real CLI on the fixture corpus and compare its output
 //! with the fixture text itself. The expected values are computed here, with
-//! this file's own timestamp parsers and plain text arithmetic; the library
-//! is never used to produce an expected value. The only normalisation done to
-//! the input is the one the writers document: the UTF-8 BOM is dropped and
-//! CRLF/CR line endings become LF.
+//! this file's own timestamp parsers and plain text arithmetic, or written
+//! out by hand; the library is never used to produce an expected value. The
+//! normalisation every writer applies is documented in the README: UTF-8
+//! without a BOM, LF line endings and a final newline (plus the per-format
+//! canonical spellings listed there and pinned literally in
+//! `convert_same_format_writes_the_documented_normalisation`).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -206,23 +208,80 @@ fn convert_same_format_is_identity_for_ass_lines() {
     }
 }
 
+/// One literal case: the input file text and the exact bytes the
+/// same-format `convert` must write, both written by hand.
+struct SameFormatCase {
+    name: &'static str,
+    extension: &'static str,
+    input: &'static [u8],
+    expected: &'static str,
+}
+
+const SAME_FORMAT_CASES: &[SameFormatCase] = &[
+    // ASS: every line is kept as written (Aegisub hour style included).
+    SameFormatCase {
+        name: "ass unchanged",
+        extension: "ass",
+        input: b"[Script Info]\nTitle: Teste\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,Arial,20\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nComment: 0,0:00:00.00,0:00:00.50,Default,,0,0,0,,nota\nDialogue: 0,0:00:01.00,0:00:02.50,Default,Ana,0,0,0,,{\\i1}Ol\xc3\xa1{\\i0}\\Nmundo\n",
+        expected: "[Script Info]\nTitle: Teste\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,Arial,20\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nComment: 0,0:00:00.00,0:00:00.50,Default,,0,0,0,,nota\nDialogue: 0,0:00:01.00,0:00:02.50,Default,Ana,0,0,0,,{\\i1}Olá{\\i0}\\Nmundo\n",
+    },
+    // ASS: BOM dropped, CRLF -> LF, final newline added.
+    SameFormatCase {
+        name: "ass bom crlf",
+        extension: "ass",
+        input: b"\xef\xbb\xbf[Script Info]\r\nScriptType: v4.00+\r\n\r\n[Events]\r\nFormat: Layer, Start, End, Style, Text\r\nDialogue: 0,0:00:01.00,0:00:02.00,Default,Oi",
+        expected: "[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,Oi\n",
+    },
+    // WebVTT: header, NOTE, ids, settings, voice spans and text are kept.
+    SameFormatCase {
+        name: "vtt unchanged",
+        extension: "vtt",
+        input: b"WEBVTT - legendas\n\nNOTE coment\xc3\xa1rio\n\nfala-1\n00:00:01.000 --> 00:00:02.500 align:start line:0\n<v Ana>Ol\xc3\xa1</v>\n\n00:00:03.000 --> 00:00:04.000\nTchau\n",
+        expected: "WEBVTT - legendas\n\nNOTE comentário\n\nfala-1\n00:00:01.000 --> 00:00:02.500 align:start line:0\n<v Ana>Olá</v>\n\n00:00:03.000 --> 00:00:04.000\nTchau\n",
+    },
+    // WebVTT: BOM dropped, CRLF -> LF, hourless timestamps gain their hours,
+    // spaces between settings collapse to one, an empty cue stays a bare
+    // timing line, final newline added.
+    SameFormatCase {
+        name: "vtt normalised",
+        extension: "vtt",
+        input: b"\xef\xbb\xbfWEBVTT\r\n\r\n00:01.000 --> 00:02.500   align:end\r\nOl\xc3\xa1\r\n\r\n00:00:03.000 --> 00:00:04.000\r\n\r\n00:00:05.000 --> 00:00:06.000\r\nFim",
+        expected: "WEBVTT\n\n00:00:01.000 --> 00:00:02.500 align:end\nOlá\n\n00:00:03.000 --> 00:00:04.000\n\n00:00:05.000 --> 00:00:06.000\nFim\n",
+    },
+    // SRT: canonical input is written back byte for byte.
+    SameFormatCase {
+        name: "srt unchanged",
+        extension: "srt",
+        input: b"1\n00:00:01,000 --> 00:00:02,500\nOl\xc3\xa1, mundo!\n\n2\n00:00:03,000 --> 00:00:04,000\n<i>\xc3\x8anfase</i>\nsegunda linha\n",
+        expected: "1\n00:00:01,000 --> 00:00:02,500\nOlá, mundo!\n\n2\n00:00:03,000 --> 00:00:04,000\n<i>Ênfase</i>\nsegunda linha\n",
+    },
+    // SRT is rewritten canonically: BOM dropped, CRLF -> LF, a missing
+    // index filled in, `.` milliseconds and hourless times written as
+    // HH:MM:SS,mmm, the non-standard X1..Y2 coordinates dropped, trailing
+    // spaces and extra blank lines removed, an empty cue kept as index and
+    // timing only, final newline added.
+    SameFormatCase {
+        name: "srt normalised",
+        extension: "srt",
+        input: b"\xef\xbb\xbf\r\n\r\n00:00:01.250 --> 00:00:02.750  X1:10 X2:20 Y1:30 Y2:40\r\nPrimeira   \r\n\r\n\r\n2\r\n00:03,000 --> 00:04,000\r\n\r\n3\r\n00:00:05,000 --> 00:00:06,000\r\nFim",
+        expected: "1\n00:00:01,250 --> 00:00:02,750\nPrimeira\n\n2\n00:00:03,000 --> 00:00:04,000\n\n3\n00:00:05,000 --> 00:00:06,000\nFim\n",
+    },
+];
+
 #[test]
-fn convert_same_format_is_identity() {
-    // The re-encoded input is the document written back without any edit,
-    // so a same-format conversion must produce exactly those bytes.
+fn convert_same_format_writes_the_documented_normalisation() {
+    // 2026-12 review follow-up: this test used to take its expected bytes
+    // from `Subtitle::decode(..).encode()`, i.e. from the code under test.
+    // The expectations are now literal text written by hand from the
+    // normalisation the README documents.
     let directory = temp_dir();
-    for (prefix, extension) in [("ass_", "ass"), ("vtt_", "vtt"), ("srt_", "srt")] {
-        for fixture in fixtures(prefix, extension) {
-            let output = directory.join(format!("same.{extension}"));
-            run_ok(&["convert", fixture.to_str().unwrap(), output.to_str().unwrap()]);
-            let format = legenda_core::Format::from_name(extension).unwrap();
-            let reencoded =
-                legenda_core::Subtitle::decode(&std::fs::read(&fixture).unwrap(), format)
-                    .unwrap()
-                    .encode()
-                    .unwrap();
-            assert_eq!(std::fs::read(&output).unwrap(), reencoded, "{}", fixture.display());
-        }
+    for case in SAME_FORMAT_CASES {
+        let input = directory.join(format!("input.{}", case.extension));
+        let output = directory.join(format!("output.{}", case.extension));
+        std::fs::write(&input, case.input).unwrap();
+        run_ok(&["convert", input.to_str().unwrap(), output.to_str().unwrap()]);
+        let written = String::from_utf8(std::fs::read(&output).unwrap()).unwrap();
+        assert_eq!(written, case.expected, "{}", case.name);
     }
 }
 
