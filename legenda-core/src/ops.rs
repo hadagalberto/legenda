@@ -132,6 +132,43 @@ fn map_times(cues: &mut [PlainCue], f: impl Fn(Time) -> Result<Time>) -> Result<
 // Timing operations
 // ---------------------------------------------------------------------------
 
+/// Shifts one cue interval by `offset` seconds on a timeline that starts at
+/// zero. Returns `None` when the cue ends before zero. A cue that straddles
+/// zero has its start clamped. Every adjustment is reported through `warn`.
+fn shift_interval(
+    start: Time,
+    end: Time,
+    offset: Rational,
+    label: &dyn Fn() -> String,
+    warnings: &mut Vec<String>,
+) -> Result<Option<(Time, Time)>> {
+    let start = start.as_rational().checked_add(offset)?;
+    let end = end.as_rational().checked_add(offset)?;
+    // Strictly before zero: a cue ending exactly at zero is kept and
+    // clamped to a minimal visible duration below.
+    if end < Rational::ZERO {
+        record_warning(
+            warnings,
+            format!("cue {} ends before 00:00:00,000 after shift and was dropped", label()),
+        );
+        return Ok(None);
+    }
+    if start < Rational::ZERO {
+        record_warning(
+            warnings,
+            format!(
+                "cue {} started before 00:00:00,000 after shift and was clamped to zero",
+                label()
+            ),
+        );
+        // An end exactly at zero has no visible duration; keep a
+        // one-second minimum for the clamped edge.
+        let end = if end <= Rational::ZERO { Time::from_millis(1_000).as_rational() } else { end };
+        return Ok(Some((Time::ZERO, Time::from_rational_seconds(end))));
+    }
+    Ok(Some((Time::from_rational_seconds(start), Time::from_rational_seconds(end))))
+}
+
 /// Adds `delta` to every cue timestamp. A negative delta shifts earlier.
 ///
 /// The timeline starts at zero: a cue that ends at or before zero is dropped
@@ -141,41 +178,38 @@ pub fn shift(cues: &mut Vec<PlainCue>, delta: Time) -> Result<Vec<String>> {
     let offset = delta.as_rational();
     let mut warnings = Vec::new();
     let mut kept = Vec::with_capacity(cues.len());
-    for cue in cues.drain(..) {
-        let start = cue.start.as_rational().checked_add(offset)?;
-        let end = cue.end.as_rational().checked_add(offset)?;
-        // Strictly before zero: a cue ending exactly at zero is kept and
-        // clamped to a minimal visible duration below.
-        if end < Rational::ZERO {
-            record_warning(
-                &mut warnings,
-                format!("cue {:?} ends before 00:00:00,000 after shift and was dropped", cue.text),
-            );
-            continue;
+    for mut cue in cues.drain(..) {
+        let label = || format!("{:?}", cue.text);
+        if let Some((start, end)) =
+            shift_interval(cue.start, cue.end, offset, &label, &mut warnings)?
+        {
+            cue.start = start;
+            cue.end = end;
+            kept.push(cue);
         }
-        let (start, end) = if start < Rational::ZERO {
-            record_warning(
-                &mut warnings,
-                format!(
-                    "cue {:?} started before 00:00:00,000 after shift and was clamped to zero",
-                    cue.text
-                ),
-            );
-            // An end exactly at zero has no visible duration; keep a
-            // one-second minimum for the clamped edge.
-            let end =
-                if end <= Rational::ZERO { Time::from_millis(1_000).as_rational() } else { end };
-            (Rational::ZERO, end)
-        } else {
-            (start, end)
-        };
-        kept.push(PlainCue {
-            start: Time::from_rational_seconds(start),
-            end: Time::from_rational_seconds(end),
-            text: cue.text,
-        });
     }
     *cues = kept;
+    Ok(warnings)
+}
+
+/// [`shift`] applied to a whole document in place, keeping every
+/// format-specific detail (see [`Subtitle::map_times`]). WebVTT inline
+/// timestamps move by the same amount, clamped at zero.
+pub fn shift_document(document: &mut Subtitle, delta: Time) -> Result<Vec<String>> {
+    let offset = delta.as_rational();
+    let mut warnings = Vec::new();
+    let mut number = 0usize;
+    document.map_cue_times(
+        |start, end| {
+            number += 1;
+            let label = || format!("#{number} at {start}");
+            shift_interval(start, end, offset, &label, &mut warnings)
+        },
+        |time| {
+            let moved = time.as_rational().checked_add(offset)?;
+            Ok(Some(Time::from_rational_seconds(moved.max(Rational::ZERO))))
+        },
+    )?;
     Ok(warnings)
 }
 
@@ -183,6 +217,30 @@ pub fn shift(cues: &mut Vec<PlainCue>, delta: Time) -> Result<Vec<String>> {
 pub fn scale(cues: &mut [PlainCue], source: FrameRate, target: FrameRate) -> Result<()> {
     let factor = source.as_rational().checked_div(target.as_rational())?;
     map_times(cues, |time| mul(time, factor))
+}
+
+/// [`scale`] applied to a whole document in place (see [`Subtitle::map_times`]).
+pub fn scale_document(document: &mut Subtitle, source: FrameRate, target: FrameRate) -> Result<()> {
+    let factor = source.as_rational().checked_div(target.as_rational())?;
+    document.map_cue_times(
+        |start, end| Ok(Some((mul(start, factor)?, mul(end, factor)?))),
+        |time| Ok(Some(mul(time, factor)?)),
+    )
+}
+
+/// The affine map `t' = slope * t + intercept` through two reference pairs.
+fn sync_line(from_a: Time, to_a: Time, from_b: Time, to_b: Time) -> Result<(Rational, Rational)> {
+    let span = time_difference(from_b, from_a)?;
+    if span == Rational::ZERO {
+        return Err(Error::DegenerateSync);
+    }
+    let slope = time_difference(to_b, to_a)?.checked_div(span)?;
+    let intercept = to_a.as_rational().checked_sub(slope.checked_mul(from_a.as_rational())?)?;
+    Ok((slope, intercept))
+}
+
+fn affine(time: Time, slope: Rational, intercept: Rational) -> Result<Time> {
+    Ok(Time::from_rational_seconds(slope.checked_mul(time.as_rational())?.checked_add(intercept)?))
 }
 
 /// Affine two-point sync. `(from_a, to_a)` and `(from_b, to_b)` are reference
@@ -194,23 +252,14 @@ pub fn sync(
     from_b: Time,
     to_b: Time,
 ) -> Result<Vec<String>> {
-    let span = time_difference(from_b, from_a)?;
-    if span == Rational::ZERO {
-        return Err(Error::DegenerateSync);
-    }
-    let slope = time_difference(to_b, to_a)?.checked_div(span)?;
-    let intercept = to_a.as_rational().checked_sub(slope.checked_mul(from_a.as_rational())?)?;
+    let (slope, intercept) = sync_line(from_a, to_a, from_b, to_b)?;
     let mapped: Vec<PlainCue> = cues
         .iter()
         .map(|cue| {
             Ok(PlainCue {
-                start: Time::from_rational_seconds(
-                    slope.checked_mul(cue.start.as_rational())?.checked_add(intercept)?,
-                ),
-                end: Time::from_rational_seconds(
-                    slope.checked_mul(cue.end.as_rational())?.checked_add(intercept)?,
-                ),
-                text: cue.text.clone(),
+                start: affine(cue.start, slope, intercept)?,
+                end: affine(cue.end, slope, intercept)?,
+                ..cue.clone()
             })
         })
         .collect::<Result<_>>()?;
@@ -222,15 +271,35 @@ pub fn sync(
     Ok(Vec::new())
 }
 
-/// Keeps only the part of each cue inside `[lower, upper]`; cues entirely
-/// outside the range are discarded.
-pub fn clamp(cues: &mut Vec<PlainCue>, lower: Time, upper: Time) -> Result<()> {
+/// [`sync`] applied to a whole document in place (see [`Subtitle::map_times`]).
+pub fn sync_document(
+    document: &mut Subtitle,
+    from_a: Time,
+    to_a: Time,
+    from_b: Time,
+    to_b: Time,
+) -> Result<()> {
+    let (slope, intercept) = sync_line(from_a, to_a, from_b, to_b)?;
+    document.map_cue_times(
+        |start, end| Ok(Some((affine(start, slope, intercept)?, affine(end, slope, intercept)?))),
+        |time| Ok(Some(affine(time, slope, intercept)?)),
+    )
+}
+
+fn check_clamp_bounds(lower: Time, upper: Time) -> Result<()> {
     if lower > upper {
         return Err(Error::Parse {
             format: "ops",
             message: "clamp lower bound must not exceed the upper bound".to_owned(),
         });
     }
+    Ok(())
+}
+
+/// Keeps only the part of each cue inside `[lower, upper]`; cues entirely
+/// outside the range are discarded.
+pub fn clamp(cues: &mut Vec<PlainCue>, lower: Time, upper: Time) -> Result<()> {
+    check_clamp_bounds(lower, upper)?;
     cues.retain(|cue| cue.end > lower && cue.start < upper);
     for cue in cues.iter_mut() {
         if cue.start < lower {
@@ -241,6 +310,22 @@ pub fn clamp(cues: &mut Vec<PlainCue>, lower: Time, upper: Time) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// [`clamp`] applied to a whole document in place (see
+/// [`Subtitle::map_times`]). WebVTT inline timestamps are clamped too.
+pub fn clamp_document(document: &mut Subtitle, lower: Time, upper: Time) -> Result<()> {
+    check_clamp_bounds(lower, upper)?;
+    document.map_cue_times(
+        |start, end| {
+            if end > lower && start < upper {
+                Ok(Some((start.max(lower), end.min(upper))))
+            } else {
+                Ok(None)
+            }
+        },
+        |time| Ok(Some(time.clamp(lower, upper))),
+    )
 }
 
 /// Sorts cues by start time and pushes overlapping cues forward so that at
@@ -284,15 +369,14 @@ pub fn split_at_time(document: &Subtitle, at: Time) -> Result<(Subtitle, Subtitl
     split_at_index(document, index)
 }
 
-/// Splits a document after `index` cues.
+/// Splits a document after `index` cues. Both halves keep the source's
+/// format-specific structure (see [`Subtitle::split_after`]).
 pub fn split_at_index(document: &Subtitle, index: usize) -> Result<(Subtitle, Subtitle)> {
     let cues = document.plain_cues()?;
     if index > cues.len() {
         return Err(Error::SplitOutOfRange { index, count: cues.len() });
     }
-    let format = document.format();
-    let (first, second) = cues.split_at(index);
-    Ok((Subtitle::from_plain(format, first)?, Subtitle::from_plain(format, second)?))
+    Ok(document.split_after(index))
 }
 
 // ---------------------------------------------------------------------------

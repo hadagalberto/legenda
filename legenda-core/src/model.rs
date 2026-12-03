@@ -214,6 +214,201 @@ impl Subtitle {
         })
     }
 
+    /// Rewrites every time in the document through `f`, in place.
+    ///
+    /// Only the times change; everything else is kept as parsed:
+    ///
+    /// * ASS: only the `Start`/`End` fields of `Dialogue:` and `Comment:`
+    ///   events are rewritten. A `Dialogue:` whose start or end maps to `None`
+    ///   is removed; a `Comment:` is never removed. Styles, script info, other
+    ///   sections, comments and override tags (`{\an8}`, `{\k}`, drawings) are
+    ///   untouched.
+    /// * WebVTT: the cue timing line and every inline `<hh:mm:ss.ttt>` tag are
+    ///   rewritten; cue ids, settings, header, NOTE/STYLE/REGION blocks and
+    ///   cue text are kept.
+    /// * SRT: the cue text bytes are kept.
+    pub fn map_times(&mut self, mut f: impl FnMut(Time) -> Option<Time>) -> Result<()> {
+        let map = std::cell::RefCell::new(&mut f);
+        self.map_cue_times(
+            |start, end| {
+                let mut map = map.borrow_mut();
+                Ok(map(start).zip(map(end)))
+            },
+            |time| Ok(map.borrow_mut()(time)),
+        )
+    }
+
+    /// Like [`Subtitle::map_times`], but the cue callback sees both ends of a
+    /// cue, so an operation can clamp one end or drop the cue as a whole, and
+    /// both callbacks may fail. `inline` maps WebVTT inline timestamps; a tag
+    /// it maps to `None` is removed.
+    pub fn map_cue_times(
+        &mut self,
+        mut cue: impl FnMut(Time, Time) -> Result<Option<(Time, Time)>>,
+        mut inline: impl FnMut(Time) -> Result<Option<Time>>,
+    ) -> Result<()> {
+        match self {
+            Self::Srt(document) => {
+                let mut kept = Vec::with_capacity(document.cues.len());
+                for mut item in document.cues.drain(..) {
+                    if let Some((start, end)) = cue(item.start, item.end)? {
+                        item.start = start;
+                        item.end = end;
+                        kept.push(item);
+                    }
+                }
+                document.cues = kept;
+            }
+            Self::Vtt(document) => {
+                let mut kept = Vec::with_capacity(document.blocks.len());
+                for block in document.blocks.drain(..) {
+                    match block {
+                        VttBlock::Cue(mut item) => {
+                            let Some((start, end)) = cue(item.start, item.end)? else {
+                                continue;
+                            };
+                            item.start = start;
+                            item.end = end;
+                            item.text = vtt::map_inline_timestamps(&item.text, &mut inline)?;
+                            kept.push(VttBlock::Cue(item));
+                        }
+                        raw @ VttBlock::Raw(_) => kept.push(raw),
+                    }
+                }
+                document.blocks = kept;
+            }
+            Self::Ass(document) => {
+                let mut failure = None;
+                for section in &mut document.sections {
+                    section.retain_events(|format, event| {
+                        if failure.is_some() {
+                            return true;
+                        }
+                        let is_dialogue = event.kind.eq_ignore_ascii_case("Dialogue");
+                        if !is_dialogue && !event.kind.eq_ignore_ascii_case("Comment") {
+                            return true;
+                        }
+                        let mapped = event
+                            .start(format)
+                            .and_then(|start| Ok((start, event.end(format)?)))
+                            .and_then(|(start, end)| cue(start, end));
+                        match mapped {
+                            Ok(Some((start, end))) => {
+                                replace_time_field(event, format, "Start", start);
+                                replace_time_field(event, format, "End", end);
+                                true
+                            }
+                            // A Comment is never removed: it is not displayed,
+                            // and dropping it would lose data nobody asked to edit.
+                            Ok(None) => !is_dialogue,
+                            Err(error) => {
+                                failure = Some(error);
+                                true
+                            }
+                        }
+                    });
+                }
+                if let Some(error) = failure {
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Rewrites the text of every displayed cue through `f`, in place.
+    ///
+    /// `f` receives the neutral text that [`Subtitle::plain_cues`] reports. A
+    /// cue whose text `f` returns unchanged is not touched at all, so its
+    /// native markup (ASS overrides, WebVTT spans) survives. A cue whose new
+    /// text is blank is removed. Everything that is not cue text (styles,
+    /// headers, comments, ids, settings) is always kept.
+    pub fn edit_text(&mut self, mut f: impl FnMut(&str) -> String) -> Result<()> {
+        match self {
+            Self::Srt(document) => {
+                document.cues.retain_mut(|cue| {
+                    let updated = f(&cue.text);
+                    if updated == cue.text {
+                        return true;
+                    }
+                    cue.text = updated;
+                    !cue.text.trim().is_empty()
+                });
+            }
+            Self::Vtt(document) => {
+                document.blocks.retain_mut(|block| {
+                    let VttBlock::Cue(cue) = block else {
+                        return true;
+                    };
+                    let updated = f(&cue.text);
+                    if updated == cue.text {
+                        return true;
+                    }
+                    cue.text = updated;
+                    !cue.text.trim().is_empty()
+                });
+            }
+            Self::Ass(document) => {
+                for section in &mut document.sections {
+                    section.retain_events(|format, event| {
+                        if !event.kind.eq_ignore_ascii_case("Dialogue") {
+                            return true;
+                        }
+                        let Ok(raw) = event.text(format) else {
+                            return true;
+                        };
+                        let plain = ass_to_plain_text(raw);
+                        let updated = f(&plain);
+                        if updated == plain {
+                            return true;
+                        }
+                        if updated.trim().is_empty() {
+                            return false;
+                        }
+                        set_named_field(event, format, "Text", plain_to_ass_text(&updated));
+                        true
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Splits the document after its first `count` displayed cues, keeping
+    /// every format-specific detail in both halves. Non-cue content (ASS
+    /// styles and `Comment:` events, WebVTT header and NOTE/STYLE/REGION
+    /// blocks) is copied into both halves.
+    pub fn split_after(&self, count: usize) -> (Self, Self) {
+        let mut first = self.clone();
+        let mut second = self.clone();
+        first.retain_cues(|position| position < count);
+        second.retain_cues(|position| position >= count);
+        (first, second)
+    }
+
+    /// Keeps the displayed cues whose zero-based position satisfies `keep`.
+    fn retain_cues(&mut self, mut keep: impl FnMut(usize) -> bool) {
+        let mut position = 0;
+        let mut next = || {
+            let kept = keep(position);
+            position += 1;
+            kept
+        };
+        match self {
+            Self::Srt(document) => document.cues.retain(|_| next()),
+            Self::Vtt(document) => {
+                document.blocks.retain(|block| !matches!(block, VttBlock::Cue(_)) || next());
+            }
+            Self::Ass(document) => {
+                for section in &mut document.sections {
+                    section.retain_events(|_, event| {
+                        !event.kind.eq_ignore_ascii_case("Dialogue") || next()
+                    });
+                }
+            }
+        }
+    }
+
     /// Builds a document in `format` from neutral cues.
     pub fn from_plain(format: Format, cues: &[PlainCue]) -> Result<Self> {
         Ok(match format {
@@ -254,6 +449,29 @@ fn check_count(expected: usize, actual: usize) -> Result<()> {
         Ok(())
     } else {
         Err(Error::CueCountMismatch { expected, actual })
+    }
+}
+
+/// Rewrites an ASS time field, keeping the hour style it was written with.
+///
+/// The ASS spec and Aegisub write an unpadded hour (`0:00:01.00`,
+/// `10:00:00.00`) while the canonical writer pads hours to two digits. An
+/// in-place edit should change only the value, so an unpadded hour stays
+/// unpadded and a zero-padded one (`00:00:01.00`) stays padded.
+fn replace_time_field(event: &mut crate::ass::AssEvent, format: &[String], name: &str, time: Time) {
+    let mut value = time.format_ass();
+    let original = event.field(format, name).unwrap_or_default().trim();
+    let hour = original.split(':').next().unwrap_or_default();
+    let zero_padded = hour.len() >= 2 && hour.starts_with('0');
+    if !zero_padded && value.starts_with('0') && value.find(':') == Some(2) {
+        value.remove(0);
+    }
+    set_named_field(event, format, name, value);
+}
+
+fn set_named_field(event: &mut crate::ass::AssEvent, format: &[String], name: &str, value: String) {
+    if let Some(index) = format.iter().position(|field| field.eq_ignore_ascii_case(name)) {
+        set_field(event, index, value);
     }
 }
 

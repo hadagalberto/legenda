@@ -75,9 +75,14 @@ fn parse_block(lines: &[String]) -> Result<VttBlock> {
     let line = &lines[timestamp_index];
     let (start_text, rest) =
         line.split_once("-->").ok_or_else(|| parse_error("WebVTT", "cue has no '-->'"))?;
-    let mut tokens = rest.split_whitespace();
-    let end_text = tokens.next().ok_or_else(|| parse_error("WebVTT", "cue has no end time"))?;
-    let settings = tokens.collect::<Vec<_>>().join(" ");
+    let rest = rest.trim();
+    let (end_text, settings) = match rest.find(char::is_whitespace) {
+        Some(position) => (&rest[..position], rest[position..].trim().to_owned()),
+        None => (rest, String::new()),
+    };
+    if end_text.is_empty() {
+        return Err(parse_error("WebVTT", "cue has no end time"));
+    }
 
     Ok(VttBlock::Cue(VttCue {
         id,
@@ -86,6 +91,56 @@ fn parse_block(lines: &[String]) -> Result<VttBlock> {
         settings,
         text: lines[timestamp_index + 1..].join("\n"),
     }))
+}
+
+/// Whether `inner` (the text between `<` and `>`) is a WebVTT cue timestamp
+/// tag such as `00:00:03.500` or `00:03.500`.
+fn inline_timestamp(inner: &str) -> Option<Time> {
+    let looks_like_time = !inner.is_empty()
+        && inner.starts_with(|character: char| character.is_ascii_digit())
+        && inner.bytes().all(|byte| byte.is_ascii_digit() || byte == b':' || byte == b'.');
+    if looks_like_time {
+        Time::parse_vtt(inner).ok()
+    } else {
+        None
+    }
+}
+
+/// Rewrites every inline cue timestamp tag (`<00:00:03.500>`) in WebVTT cue
+/// text through `map`. Tags for which `map` returns `None` are removed; all
+/// other text and markup is copied verbatim.
+pub fn map_inline_timestamps(
+    text: &str,
+    map: &mut impl FnMut(Time) -> Result<Option<Time>>,
+) -> Result<String> {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        output.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('>') else {
+            output.push_str(&rest[open..]);
+            return Ok(output);
+        };
+        let inner = &after[..close];
+        match inline_timestamp(inner) {
+            Some(time) => {
+                if let Some(mapped) = map(time)? {
+                    output.push('<');
+                    output.push_str(&mapped.format_vtt());
+                    output.push('>');
+                }
+            }
+            None => {
+                output.push('<');
+                output.push_str(inner);
+                output.push('>');
+            }
+        }
+        rest = &after[close + 1..];
+    }
+    output.push_str(rest);
+    Ok(output)
 }
 
 pub fn write(document: &WebVttDocument) -> String {

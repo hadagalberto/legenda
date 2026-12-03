@@ -15,7 +15,7 @@ use legenda_core::ops::{self, FrameRate};
 use legenda_core::reflow::{self, Preset};
 use legenda_core::time::Time;
 use legenda_core::transcript;
-use legenda_core::{ass, convert, Error, Format, PlainCue, Subtitle};
+use legenda_core::{ass, convert, Error, Format, Subtitle};
 
 #[derive(Debug, Parser)]
 #[command(name = "legenda", version, about = "Fast subtitle parsing, writing and conversion")]
@@ -312,13 +312,17 @@ fn execute() -> Result<i32> {
         }
         Command::Shift { input, output, by } => {
             let delta = ops::parse_time(&by)?;
-            edit(&input, &output, output_format, |cues| ops::shift(cues, delta).map(|_| ()))?;
+            edit_document(&input, &output, output_format, |document| {
+                ops::shift_document(document, delta).map(|_| ())
+            })?;
             println!("shifted cues by {by}");
         }
         Command::Scale { input, output, from, to } => {
             let source = FrameRate::parse(&from)?;
             let target = FrameRate::parse(&to)?;
-            edit(&input, &output, output_format, |cues| ops::scale(cues, source, target))?;
+            edit_document(&input, &output, output_format, |document| {
+                ops::scale_document(document, source, target)
+            })?;
             println!("scaled cues from {source} fps to {target} fps");
         }
         Command::Sync { input, output, from_a, to_a, from_b, to_b } => {
@@ -328,15 +332,17 @@ fn execute() -> Result<i32> {
                 ops::parse_time(&from_b)?,
                 ops::parse_time(&to_b)?,
             );
-            edit(&input, &output, output_format, |cues| {
-                ops::sync(cues, source_a, target_a, source_b, target_b).map(|_| ())
+            edit_document(&input, &output, output_format, |document| {
+                ops::sync_document(document, source_a, target_a, source_b, target_b)
             })?;
             println!("synchronised cues using two reference points");
         }
         Command::Clamp { input, output, start, end } => {
             let lower = ops::parse_time(&start)?;
             let upper = ops::parse_time(&end)?;
-            edit(&input, &output, output_format, |cues| ops::clamp(cues, lower, upper))?;
+            edit_document(&input, &output, output_format, |document| {
+                ops::clamp_document(document, lower, upper)
+            })?;
             println!("clamped cues to [{start}, {end}]");
         }
         Command::Merge { inputs, output } => {
@@ -372,28 +378,29 @@ fn execute() -> Result<i32> {
         Command::Clean { input, output, hi, speakers } => {
             let remove_hi = hi || !speakers;
             let remove_speakers = speakers || !hi;
-            edit(&input, &output, output_format, |cues| {
-                if remove_hi {
-                    ops::strip_hearing_impaired(cues);
-                }
-                if remove_speakers {
-                    ops::strip_speaker_labels(cues);
-                }
-                Ok(())
+            edit_document(&input, &output, output_format, |document| {
+                document.edit_text(|text| {
+                    let mut text = text.to_owned();
+                    if remove_hi {
+                        text = ops::strip_hearing_impaired_text(&text);
+                    }
+                    if remove_speakers {
+                        text = ops::strip_speaker_labels_text(&text);
+                    }
+                    text
+                })
             })?;
             println!("cleaned cues");
         }
         Command::StripHi { input, output } => {
-            edit(&input, &output, output_format, |cues| {
-                ops::strip_hearing_impaired(cues);
-                Ok(())
+            edit_document(&input, &output, output_format, |document| {
+                document.edit_text(ops::strip_hearing_impaired_text)
             })?;
             println!("removed hearing-impaired annotations");
         }
         Command::StripSpeakers { input, output } => {
-            edit(&input, &output, output_format, |cues| {
-                ops::strip_speaker_labels(cues);
-                Ok(())
+            edit_document(&input, &output, output_format, |document| {
+                document.edit_text(ops::strip_speaker_labels_text)
             })?;
             println!("removed speaker labels");
         }
@@ -574,15 +581,16 @@ fn write_subtitle(path: &Path, subtitle: &Subtitle, format: Option<Format>) -> R
     Ok(())
 }
 
-fn edit<F>(input: &Path, output: &Path, format: Option<Format>, change: F) -> Result<()>
+/// Applies an in-place edit to the parsed document, so every detail the edit
+/// does not touch (ASS styles, WebVTT layout, override tags) is written back
+/// unchanged when the output format equals the input format.
+fn edit_document<F>(input: &Path, output: &Path, format: Option<Format>, change: F) -> Result<()>
 where
-    F: FnOnce(&mut Vec<PlainCue>) -> Result<()>,
+    F: FnOnce(&mut Subtitle) -> Result<()>,
 {
-    let (subtitle, _) = read_subtitle(input, None)?;
-    let mut cues = subtitle.plain_cues()?;
-    change(&mut cues)?;
-    let result = ops::with_cues(&subtitle, &cues)?;
-    write_subtitle(output, &result, format)
+    let (mut subtitle, _) = read_subtitle(input, None)?;
+    change(&mut subtitle)?;
+    write_subtitle(output, &subtitle, format)
 }
 
 fn parse_format_name(name: &str) -> Result<Format> {

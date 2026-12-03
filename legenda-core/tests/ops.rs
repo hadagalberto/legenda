@@ -318,3 +318,47 @@ proptest! {
         prop_assert!(cues.iter().all(|cue| !cue.text.contains('\n')));
     }
 }
+
+// Item 1 (2026-12 plan): native, structure-preserving time edits.
+
+#[test]
+fn map_times_drops_dialogues_but_never_comments() {
+    use legenda_core::{Format, Subtitle};
+    let input = "[Script Info]\nScriptType: v4.00+\n\n[Events]\n\
+                 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+                 Comment: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,nota\n\
+                 Dialogue: 0,0:00:00.50,0:00:01.00,Default,,0,0,0,,cedo\n\
+                 Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\an8}tarde\n";
+    let mut document = Subtitle::decode(input.as_bytes(), Format::Ass).unwrap();
+    // Remove every time before 2 s, move the rest 1 s earlier.
+    let two = Time::from_millis(2_000);
+    document
+        .map_times(|time| {
+            (time >= two).then(|| Time::from_millis(time.as_millis().round() - 1_000))
+        })
+        .unwrap();
+    let written = String::from_utf8(document.encode().unwrap()).unwrap();
+    assert_eq!(
+        written,
+        "[Script Info]\nScriptType: v4.00+\n\n[Events]\n\
+         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+         Comment: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,nota\n\
+         Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\\an8}tarde\n"
+    );
+}
+
+#[test]
+fn map_times_rewrites_vtt_inline_timestamps_and_drops_unmapped_ones() {
+    use legenda_core::{Format, Subtitle};
+    let input = "WEBVTT\n\n00:00:01.000 --> 00:00:04.000 line:0\n\
+                 a <00:00:01.500>b <00:00:03.000>c\n";
+    let mut document = Subtitle::decode(input.as_bytes(), Format::Vtt).unwrap();
+    let limit = Time::from_millis(2_000);
+    document
+        .map_times(|time| (time <= limit || time >= Time::from_millis(4_000)).then_some(time))
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(document.encode().unwrap()).unwrap(),
+        "WEBVTT\n\n00:00:01.000 --> 00:00:04.000 line:0\na <00:00:01.500>b c\n\n"
+    );
+}

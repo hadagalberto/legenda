@@ -103,12 +103,86 @@ impl AssEvent {
     }
 }
 
+/// One line of a `[V4+ Styles]` or `[Events]` section, in source order.
+///
+/// The parser records where the `Format:` line, every comment or blank line
+/// and every entry appeared, so the writer can reproduce the original line
+/// order. `Comment` consumes the next element of the section's `comments`
+/// and `Entry` the next style or event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssSlot {
+    Format,
+    Comment,
+    Entry,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AssSection {
-    ScriptInfo { lines: Vec<String> },
-    Styles { header: String, format: Vec<String>, styles: Vec<AssStyle>, comments: Vec<String> },
-    Events { format: Vec<String>, events: Vec<AssEvent>, comments: Vec<String> },
-    Raw { header: String, lines: Vec<String> },
+    ScriptInfo {
+        lines: Vec<String>,
+    },
+    Styles {
+        header: String,
+        format: Vec<String>,
+        styles: Vec<AssStyle>,
+        /// Comment and blank lines, in source order.
+        comments: Vec<String>,
+        /// Source line order. Empty for documents built in code, which are
+        /// written as `Format:`, comments, then styles.
+        layout: Vec<AssSlot>,
+    },
+    Events {
+        format: Vec<String>,
+        events: Vec<AssEvent>,
+        /// Comment and blank lines, in source order.
+        comments: Vec<String>,
+        /// Source line order. Empty for documents built in code, which are
+        /// written as `Format:`, comments, then events.
+        layout: Vec<AssSlot>,
+    },
+    Raw {
+        header: String,
+        lines: Vec<String>,
+    },
+}
+
+/// The layout the parser records for a section written in canonical order:
+/// the `Format:` line followed by `entries` styles or events. Documents built
+/// in code use it so that they compare equal to their parsed output.
+pub fn canonical_layout(entries: usize) -> Vec<AssSlot> {
+    let mut layout = Vec::with_capacity(entries + 1);
+    layout.push(AssSlot::Format);
+    layout.resize(entries + 1, AssSlot::Entry);
+    layout
+}
+
+impl AssSection {
+    /// Keeps only the events for which `keep` returns `true`, letting it edit
+    /// the events it keeps. The source line order of the remaining events,
+    /// comments and blank lines is preserved. Does nothing for other sections.
+    pub fn retain_events(&mut self, mut keep: impl FnMut(&[String], &mut AssEvent) -> bool) {
+        let Self::Events { format, events, layout, .. } = self else {
+            return;
+        };
+        let mut kept_flags = Vec::with_capacity(events.len());
+        events.retain_mut(|event| {
+            let kept = keep(format, event);
+            kept_flags.push(kept);
+            kept
+        });
+        if layout.is_empty() || kept_flags.iter().all(|kept| *kept) {
+            return;
+        }
+        let mut entry = 0;
+        layout.retain(|slot| {
+            if *slot != AssSlot::Entry {
+                return true;
+            }
+            let kept = kept_flags.get(entry).copied().unwrap_or(true);
+            entry += 1;
+            kept
+        });
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -192,23 +266,29 @@ fn parse_styles(header: String, lines: Vec<String>) -> AssSection {
     let mut format: Option<Vec<String>> = None;
     let mut styles = Vec::new();
     let mut comments = Vec::new();
+    let mut layout = Vec::new();
 
     for line in lines {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if let Some(rest) = strip_prefix_ignore_case(trimmed, "Format:") {
+            // Only the first `Format:` line defines the fields; a repeated one
+            // is kept verbatim as an unparsed line instead of being misread.
+            if format.is_none() {
+                format = Some(split_fields(rest));
+                layout.push(AssSlot::Format);
+            } else {
+                comments.push(line);
+                layout.push(AssSlot::Comment);
+            }
             continue;
         }
-        if let Some(rest) =
-            trimmed.strip_prefix("Format:").or_else(|| trimmed.strip_prefix("format:"))
-        {
-            format = Some(split_fields(rest, DEFAULT_STYLE_FORMAT.len()));
-        } else if let Some(rest) =
-            trimmed.strip_prefix("Style:").or_else(|| trimmed.strip_prefix("style:"))
-        {
+        if let Some(rest) = strip_prefix_ignore_case(trimmed, "Style:") {
             let fields = format.clone().unwrap_or_else(|| default_format(DEFAULT_STYLE_FORMAT));
             styles.push(AssStyle { values: split_values(rest.trim(), fields.len()) });
+            layout.push(AssSlot::Entry);
         } else {
             comments.push(line);
+            layout.push(AssSlot::Comment);
         }
     }
 
@@ -217,6 +297,7 @@ fn parse_styles(header: String, lines: Vec<String>) -> AssSection {
         format: format.unwrap_or_else(|| default_format(DEFAULT_STYLE_FORMAT)),
         styles,
         comments,
+        layout,
     }
 }
 
@@ -224,14 +305,20 @@ fn parse_events(lines: Vec<String>) -> Result<AssSection> {
     let mut format: Option<Vec<String>> = None;
     let mut events = Vec::new();
     let mut comments = Vec::new();
+    let mut layout = Vec::new();
 
     for line in lines {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if trimmed.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("Format:")) {
-            format = Some(split_fields(&trimmed[7..], DEFAULT_EVENT_FORMAT.len()));
+        if let Some(rest) = strip_prefix_ignore_case(trimmed, "Format:") {
+            // Only the first `Format:` line defines the fields; a repeated one
+            // is kept verbatim as an unparsed line instead of being misread.
+            if format.is_none() {
+                format = Some(split_fields(rest));
+                layout.push(AssSlot::Format);
+            } else {
+                comments.push(line);
+                layout.push(AssSlot::Comment);
+            }
             continue;
         }
         if let Some((kind, rest)) = trimmed.split_once(':') {
@@ -240,25 +327,33 @@ fn parse_events(lines: Vec<String>) -> Result<AssSection> {
                     format.clone().unwrap_or_else(|| default_format(DEFAULT_EVENT_FORMAT));
                 let values = split_values(rest.trim(), field_names.len());
                 events.push(AssEvent { kind: kind.to_owned(), values });
+                layout.push(AssSlot::Entry);
                 continue;
             }
         }
         comments.push(line);
+        layout.push(AssSlot::Comment);
     }
 
     let format =
         format.ok_or_else(|| parse_error("ASS", "[Events] section has no Format: line"))?;
-    Ok(AssSection::Events { format, events, comments })
+    Ok(AssSection::Events { format, events, comments, layout })
 }
 
 fn default_format(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
 }
 
-fn split_fields(text: &str, expected: usize) -> Vec<String> {
-    let mut fields: Vec<String> = text.split(',').map(|field| field.trim().to_owned()).collect();
-    fields.resize(expected, String::new());
-    fields
+fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then(|| &text[prefix.len()..])
+}
+
+/// Splits a `Format:` line into its field names. The list is kept exactly as
+/// long as written: SSA v4 styles have 18 fields, ASS v4+ styles 23, and
+/// padding or truncating either would corrupt every `Style:` line.
+fn split_fields(text: &str) -> Vec<String> {
+    text.split(',').map(|field| field.trim().to_owned()).collect()
 }
 
 fn split_values(text: &str, field_count: usize) -> Vec<String> {
@@ -279,37 +374,24 @@ pub fn write(document: &AssDocument) -> Result<String> {
                     output.push('\n');
                 }
             }
-            AssSection::Styles { header, format, styles, comments } => {
+            AssSection::Styles { header, format, styles, comments, layout } => {
                 output.push_str(header);
                 output.push('\n');
-                output.push_str("Format: ");
-                output.push_str(&format.join(", "));
-                output.push('\n');
-                for comment in comments {
-                    output.push_str(comment);
-                    output.push('\n');
-                }
-                for style in styles {
-                    output.push_str("Style: ");
-                    output.push_str(&aligned_values(&style.values, format.len()));
-                    output.push('\n');
-                }
+                let entries: Vec<String> = styles
+                    .iter()
+                    .map(|style| format!("Style: {}", aligned_values(&style.values, format.len())))
+                    .collect();
+                write_section_body(&mut output, format, comments, &entries, layout);
             }
-            AssSection::Events { format, events, comments } => {
+            AssSection::Events { format, events, comments, layout } => {
                 output.push_str("[Events]\n");
-                output.push_str("Format: ");
-                output.push_str(&format.join(", "));
-                output.push('\n');
-                for comment in comments {
-                    output.push_str(comment);
-                    output.push('\n');
-                }
-                for event in events {
-                    output.push_str(&event.kind);
-                    output.push_str(": ");
-                    output.push_str(&aligned_values(&event.values, format.len()));
-                    output.push('\n');
-                }
+                let entries: Vec<String> = events
+                    .iter()
+                    .map(|event| {
+                        format!("{}: {}", event.kind, aligned_values(&event.values, format.len()))
+                    })
+                    .collect();
+                write_section_body(&mut output, format, comments, &entries, layout);
             }
             AssSection::Raw { header, lines } => {
                 if !header.is_empty() {
@@ -324,6 +406,40 @@ pub fn write(document: &AssDocument) -> Result<String> {
         }
     }
     Ok(output)
+}
+
+/// Writes the `Format:` line, comments and entries of a styles or events
+/// section in their recorded source order. Entries or comments added in code
+/// after parsing (beyond what `layout` records) are appended at the end.
+fn write_section_body(
+    output: &mut String,
+    format: &[String],
+    comments: &[String],
+    entries: &[String],
+    layout: &[AssSlot],
+) {
+    let format_line = format!("Format: {}", format.join(", "));
+    let mut comments = comments.iter();
+    let mut entries = entries.iter();
+    if !layout.contains(&AssSlot::Format) {
+        output.push_str(&format_line);
+        output.push('\n');
+    }
+    for slot in layout {
+        let line = match slot {
+            AssSlot::Format => Some(&format_line),
+            AssSlot::Comment => comments.next(),
+            AssSlot::Entry => entries.next(),
+        };
+        if let Some(line) = line {
+            output.push_str(line);
+            output.push('\n');
+        }
+    }
+    for line in comments.chain(entries) {
+        output.push_str(line);
+        output.push('\n');
+    }
 }
 
 fn aligned_values(values: &[String], field_count: usize) -> String {

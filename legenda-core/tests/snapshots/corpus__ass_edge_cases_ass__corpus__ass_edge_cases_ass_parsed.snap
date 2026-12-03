@@ -98,7 +98,15 @@ Ass(
                         ],
                     },
                 ],
-                comments: [],
+                comments: [
+                    "",
+                ],
+                layout: [
+                    Format,
+                    Entry,
+                    Entry,
+                    Comment,
+                ],
             },
             Raw {
                 header: "[Fonts]",
@@ -175,6 +183,12 @@ Ass(
                     },
                 ],
                 comments: [],
+                layout: [
+                    Format,
+                    Entry,
+                    Entry,
+                    Entry,
+                ],
             },
         ],
     },

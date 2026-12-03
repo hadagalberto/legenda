@@ -42,6 +42,10 @@ Ass(
                     },
                 ],
                 comments: [],
+                layout: [
+                    Format,
+                    Entry,
+                ],
             },
         ],
     },

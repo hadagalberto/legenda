@@ -27,7 +27,16 @@ use crate::ass::{
 use crate::error::Result;
 use crate::model::{Format, PlainCue, Subtitle};
 
+/// Converts a document to `target`.
+///
+/// Converting to the document's own format is the identity: the document is
+/// returned unchanged instead of being rebuilt from neutral cues, which would
+/// drop ASS styles and WebVTT layout. Only a cross-format conversion goes
+/// through the neutral [`PlainCue`] representation.
 pub fn convert(source: &Subtitle, target: Format) -> Result<Subtitle> {
+    if source.format() == target {
+        return Ok(source.clone());
+    }
     Subtitle::from_plain(target, &source.plain_cues()?)
 }
 
@@ -229,8 +238,14 @@ pub fn ass_from_plain(cues: &[PlainCue]) -> AssDocument {
                 format: style_format,
                 styles: vec![AssStyle { values: style_values }],
                 comments: Vec::new(),
+                layout: ass::canonical_layout(1),
             },
-            AssSection::Events { format: event_format, events, comments: Vec::new() },
+            AssSection::Events {
+                format: event_format,
+                layout: ass::canonical_layout(events.len()),
+                events,
+                comments: Vec::new(),
+            },
         ],
     }
 }

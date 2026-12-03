@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use crate::ass::{
-    AssDocument, AssEvent, AssSection, AssStyle, DEFAULT_EVENT_FORMAT, DEFAULT_STYLE_FORMAT,
+    self, AssDocument, AssEvent, AssSection, AssStyle, DEFAULT_EVENT_FORMAT, DEFAULT_STYLE_FORMAT,
 };
 use crate::error::{parse_error, Error, Result};
 use crate::time::{Rational, Time};
@@ -447,9 +447,11 @@ pub fn render(words: &[Word], options: &KaraokeOptions) -> Result<AssDocument> {
                 format: DEFAULT_STYLE_FORMAT.iter().map(|name| (*name).to_owned()).collect(),
                 styles: vec![AssStyle { values: style_values }],
                 comments: Vec::new(),
+                layout: ass::canonical_layout(1),
             },
             AssSection::Events {
                 format: DEFAULT_EVENT_FORMAT.iter().map(|name| (*name).to_owned()).collect(),
+                layout: ass::canonical_layout(events.len()),
                 events,
                 comments: Vec::new(),
             },

@@ -1,0 +1,19 @@
+WEBVTT - Karaokê de teste
+Kind: captions
+
+STYLE
+::cue(.yellow) { color: yellow; }
+
+REGION
+id:fala
+width:40%
+regionanchor:0%,100%
+
+NOTE marcação com timestamps internos
+
+c1
+00:00:01.000 --> 00:00:04.000 region:fala align:start position:10% line:0
+<v Roger Bingham>Karaoke <00:00:02.000>palavra <00:00:03.500>seguinte</v>
+
+00:00:05.000 --> 00:00:06.000   align:end
+Olá &amp; bem-vindo &lt;3

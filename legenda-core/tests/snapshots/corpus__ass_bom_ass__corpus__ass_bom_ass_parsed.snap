@@ -69,7 +69,14 @@ Ass(
                         ],
                     },
                 ],
-                comments: [],
+                comments: [
+                    "",
+                ],
+                layout: [
+                    Format,
+                    Entry,
+                    Comment,
+                ],
             },
             Events {
                 format: [
@@ -102,6 +109,10 @@ Ass(
                     },
                 ],
                 comments: [],
+                layout: [
+                    Format,
+                    Entry,
+                ],
             },
         ],
     },

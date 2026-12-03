@@ -67,7 +67,14 @@ Ass(
                         ],
                     },
                 ],
-                comments: [],
+                comments: [
+                    "",
+                ],
+                layout: [
+                    Format,
+                    Entry,
+                    Comment,
+                ],
             },
             Raw {
                 header: "[Graphics]",
@@ -113,7 +120,14 @@ Ass(
                         ],
                     },
                 ],
-                comments: [],
+                comments: [
+                    "",
+                ],
+                layout: [
+                    Format,
+                    Entry,
+                    Comment,
+                ],
             },
             Raw {
                 header: "[Aegisub Project Garbage]",
