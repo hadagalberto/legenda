@@ -249,7 +249,11 @@ proptest::proptest! {
 fn snapshots_for_all_four_presets() {
     let transcript = parse_transcript(WHISPERX).unwrap();
     let render_preset = |preset| {
-        ass::write(&render(&transcript.words, &KaraokeOptions::new(preset)).unwrap()).unwrap()
+        // Item 12: the default font now depends on the OS. Pin the Linux
+        // default so these snapshots stay byte-identical on every platform.
+        let mut options = KaraokeOptions::new(preset);
+        options.font = "DejaVu Sans".to_owned();
+        ass::write(&render(&transcript.words, &options).unwrap()).unwrap()
     };
     insta::assert_snapshot!("preset_hormozi", render_preset(KaraokePreset::Hormozi));
     insta::assert_snapshot!("preset_clean", render_preset(KaraokePreset::Clean));
@@ -312,7 +316,11 @@ fn emphasis_and_font_options_change_real_output() {
     options.font = "Anton".to_owned();
     options.emphasis = vec!["amazing".to_owned()];
     let custom = ass::write(&render(&transcript.words, &options).unwrap()).unwrap();
-    assert_eq!(style_fields(&plain)[1], "DejaVu Sans");
+    // Item 12: the preset default font is Arial on Windows/macOS and
+    // DejaVu Sans elsewhere.
+    let default_font =
+        if cfg!(any(windows, target_os = "macos")) { "Arial" } else { "DejaVu Sans" };
+    assert_eq!(style_fields(&plain)[1], default_font);
     assert_eq!(style_fields(&custom)[1], "Anton");
     assert!(!plain.contains(&options.emphasis_color.format_ass()));
     assert!(custom.contains(&options.emphasis_color.format_ass()));

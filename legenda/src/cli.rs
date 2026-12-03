@@ -263,5 +263,8 @@ pub enum Command {
         /// Path to the ffmpeg executable (default `ffmpeg` on PATH).
         #[arg(long)]
         ffmpeg: Option<PathBuf>,
+        /// Show ffmpeg's full log instead of only errors and progress.
+        #[arg(long)]
+        verbose: bool,
     },
 }

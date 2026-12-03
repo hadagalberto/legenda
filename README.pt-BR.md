@@ -154,6 +154,10 @@ então metacaracteres de filtro (`, ; [ ] '`), espaços e acentos nos caminhos
 nunca chegam ao escape de dois níveis do ffmpeg. Os caminhos de vídeo e saída
 são passados literalmente. Funciona em Linux, macOS e Windows com um ffmpeg
 que inclua libass (veja Instalação).
+Por padrão o `burn` mostra só os erros do ffmpeg e a linha de progresso; use
+`--verbose` para ver o log completo do ffmpeg. Os presets usam por padrão uma
+fonte que acompanha o sistema (Arial no Windows e no macOS, DejaVu Sans no
+Linux); passe `--font` para escolher outra.
 
 ## Receita: reflow no estilo Netflix
 

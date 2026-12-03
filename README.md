@@ -148,6 +148,10 @@ The caption file is copied to a temporary ASCII-only name before burning, so
 filtergraph metacharacters in your paths (`, ; [ ] '`), spaces and accents never
 reach ffmpeg's two-level escaping. Video and output paths are passed verbatim.
 Works on Linux, macOS and Windows with a libass-enabled ffmpeg (see Install).
+By default `burn` shows only ffmpeg errors and its progress line; add
+`--verbose` for the full ffmpeg log. The presets default to a font that ships
+with the OS (Arial on Windows and macOS, DejaVu Sans on Linux); pass `--font`
+to choose another.
 
 ## Recipe: Netflix-style reflow
 

@@ -356,8 +356,8 @@ fn execute() -> Result<i32> {
                 output.display()
             );
         }
-        Command::Burn { video, captions, output, encoder, encoder_option, ffmpeg } => {
-            let mut options = BurnOptions { encoder, ..BurnOptions::default() };
+        Command::Burn { video, captions, output, encoder, encoder_option, ffmpeg, verbose } => {
+            let mut options = BurnOptions { encoder, verbose, ..BurnOptions::default() };
             for option in &encoder_option {
                 options.encoder_options.push(BurnOptions::parse_encoder_option(option)?);
             }

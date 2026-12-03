@@ -185,10 +185,23 @@ struct PresetStyle {
     uppercase: bool,
 }
 
+/// Default caption font: a face that ships with the operating system, so
+/// libass does not silently substitute another one (Item 12, 2026-12 plan).
+/// Arial is installed on stock Windows and macOS; DejaVu Sans on most Linux
+/// distributions.
+#[cfg(any(windows, target_os = "macos"))]
+pub const DEFAULT_FONT: &str = "Arial";
+/// Default caption font: a face that ships with the operating system, so
+/// libass does not silently substitute another one (Item 12, 2026-12 plan).
+/// Arial is installed on stock Windows and macOS; DejaVu Sans on most Linux
+/// distributions.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub const DEFAULT_FONT: &str = "DejaVu Sans";
+
 fn preset_style(preset: KaraokePreset) -> PresetStyle {
     match preset {
         KaraokePreset::Hormozi => PresetStyle {
-            font: "DejaVu Sans".to_owned(),
+            font: DEFAULT_FONT.to_owned(),
             font_size: 92,
             bold: true,
             outline: 6,
@@ -201,7 +214,7 @@ fn preset_style(preset: KaraokePreset) -> PresetStyle {
             uppercase: true,
         },
         KaraokePreset::Clean => PresetStyle {
-            font: "DejaVu Sans".to_owned(),
+            font: DEFAULT_FONT.to_owned(),
             font_size: 76,
             bold: false,
             outline: 2,
@@ -214,7 +227,7 @@ fn preset_style(preset: KaraokePreset) -> PresetStyle {
             uppercase: false,
         },
         KaraokePreset::Karaoke => PresetStyle {
-            font: "DejaVu Sans".to_owned(),
+            font: DEFAULT_FONT.to_owned(),
             font_size: 84,
             bold: true,
             outline: 4,
@@ -227,7 +240,7 @@ fn preset_style(preset: KaraokePreset) -> PresetStyle {
             uppercase: false,
         },
         KaraokePreset::Bounce => PresetStyle {
-            font: "DejaVu Sans".to_owned(),
+            font: DEFAULT_FONT.to_owned(),
             font_size: 88,
             bold: true,
             outline: 5,
@@ -688,6 +701,18 @@ pub fn escape_ass_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_font_is_platform_appropriate() {
+        // Item 12 (2026-12 plan): DejaVu Sans is not installed on stock
+        // Windows or macOS, so libass silently picked another face there.
+        // Arial ships with both; DejaVu Sans ships with most Linux distros.
+        let expected =
+            if cfg!(any(windows, target_os = "macos")) { "Arial" } else { "DejaVu Sans" };
+        for preset in KaraokePreset::ALL {
+            assert_eq!(KaraokeOptions::new(preset).font, expected, "{}", preset.name());
+        }
+    }
 
     #[test]
     fn all_preset_names_round_trip() {

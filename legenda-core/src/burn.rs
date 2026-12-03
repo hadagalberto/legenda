@@ -136,6 +136,9 @@ pub struct BurnOptions {
     pub ffmpeg: PathBuf,
     pub encoder: String,
     pub encoder_options: Vec<(String, String)>,
+    /// Keep ffmpeg's full log. By default only errors and the progress
+    /// line are shown (`-loglevel error -stats`).
+    pub verbose: bool,
 }
 
 impl Default for BurnOptions {
@@ -144,6 +147,7 @@ impl Default for BurnOptions {
             ffmpeg: PathBuf::from("ffmpeg"),
             encoder: "libx264".to_owned(),
             encoder_options: Vec::new(),
+            verbose: false,
         }
     }
 }
@@ -253,6 +257,13 @@ pub fn build_args(
     args.push(OsString::from("copy"));
     args.push(OsString::from("-movflags"));
     args.push(OsString::from("+faststart"));
+    if !options.verbose {
+        // Global options: ffmpeg applies them wherever they appear, so they
+        // go last and leave the positions of the arguments above unchanged.
+        args.push(OsString::from("-loglevel"));
+        args.push(OsString::from("error"));
+        args.push(OsString::from("-stats"));
+    }
     args.push(output.as_os_str().to_owned());
     Ok(BurnInvocation { _caption: caption_guard, caption: safe_captions, args })
 }
@@ -369,6 +380,33 @@ mod tests {
         assert_eq!(std::fs::read(&safe_path).unwrap(), std::fs::read(&caption).unwrap());
         drop(invocation);
         assert!(!safe_path.exists(), "temporary caption copy must be cleaned up");
+    }
+
+    #[test]
+    fn default_args_are_quiet() {
+        // Item 12 (2026-12 plan): by default ffmpeg only reports errors plus
+        // the one-line progress (`-loglevel error -stats`); `verbose` drops
+        // both flags so ffmpeg's full log (stream map, encoder statistics,
+        // libass font selection) comes back.
+        let caption = source_caption("cap.ass");
+        let render = |options: &BurnOptions| -> Vec<String> {
+            build_args(Path::new("in.mp4"), &caption, Path::new("out.mp4"), options)
+                .unwrap()
+                .args()
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect()
+        };
+        let quiet = render(&BurnOptions::default());
+        let level = quiet.iter().position(|arg| arg == "-loglevel").expect("-loglevel");
+        assert_eq!(quiet[level + 1], "error");
+        assert!(quiet.contains(&"-stats".to_owned()));
+        assert_eq!(quiet.last().unwrap(), "out.mp4");
+
+        let verbose = render(&BurnOptions { verbose: true, ..BurnOptions::default() });
+        assert!(!verbose.contains(&"-loglevel".to_owned()));
+        assert!(!verbose.contains(&"-stats".to_owned()));
+        assert_eq!(verbose.len() + 3, quiet.len());
     }
 
     #[test]
