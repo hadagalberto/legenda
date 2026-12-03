@@ -6,6 +6,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Warnings fail the build in CI only; the crates do not #![deny(warnings)].
+  RUSTFLAGS: -Dwarnings
 
 jobs:
   build-test:

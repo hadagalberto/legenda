@@ -5,8 +5,6 @@
 //! rationals so that format conversions and framerate rescaling never lose
 //! information to floating point rounding.
 
-#![deny(warnings)]
-
 pub mod align;
 pub mod ass;
 pub mod burn;

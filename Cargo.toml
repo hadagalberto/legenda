@@ -8,6 +8,10 @@ edition = "2021"
 license = "MIT"
 authors = ["Hadagalberto Junior"]
 rust-version = "1.85"
+repository = "https://github.com/hadagalberto/legenda"
+readme = "README.md"
+keywords = ["subtitles", "srt", "webvtt", "ass", "captions"]
+categories = ["command-line-utilities", "multimedia", "parser-implementations"]
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
