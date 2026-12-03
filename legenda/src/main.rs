@@ -3,12 +3,13 @@
 #![deny(warnings)]
 
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::Parser;
 use legenda::cli::{Cli, Command};
+use legenda_core::align;
 use legenda_core::burn::{self, BurnOptions};
 use legenda_core::encoding;
 use legenda_core::error::Result;
@@ -121,17 +122,62 @@ fn execute() -> Result<i32> {
             })?;
             status!("scaled cues from {source} fps to {target} fps");
         }
-        Command::Sync { input, output, from_a, to_a, from_b, to_b } => {
-            let (source_a, target_a, source_b, target_b) = (
-                ops::parse_time(&from_a)?,
-                ops::parse_time(&to_a)?,
-                ops::parse_time(&from_b)?,
-                ops::parse_time(&to_b)?,
+        Command::Sync {
+            input,
+            output,
+            from_a,
+            to_a,
+            from_b,
+            to_b,
+            reference,
+            audio,
+            force,
+            ffmpeg,
+        } => {
+            if let (Some(from_a), Some(to_a), Some(from_b), Some(to_b)) =
+                (from_a, to_a, from_b, to_b)
+            {
+                let (source_a, target_a, source_b, target_b) = (
+                    ops::parse_time(&from_a)?,
+                    ops::parse_time(&to_a)?,
+                    ops::parse_time(&from_b)?,
+                    ops::parse_time(&to_b)?,
+                );
+                edit_document(&input, &output, output_format, |document| {
+                    ops::sync_document(document, source_a, target_a, source_b, target_b)
+                })?;
+                status!("synchronised cues using two reference points");
+                return Ok(0);
+            }
+            let reference_intervals = match (&reference, &audio) {
+                (Some(path), _) => align::cue_intervals(&read_subtitle(path, None)?.0)?,
+                (None, Some(media)) => {
+                    let ffmpeg = ffmpeg.unwrap_or_else(|| PathBuf::from("ffmpeg"));
+                    align::speech_intervals(&ffmpeg, media)?
+                }
+                (None, None) => unreachable!("clap requires one sync method"),
+            };
+            let (mut subtitle, _) = read_subtitle(&input, None)?;
+            let alignment = align::align(&reference_intervals, &align::cue_intervals(&subtitle)?)?;
+            let ratio = alignment.ratio;
+            eprintln!(
+                "sync: offset {:+.3} s, ratio {}/{} ({:.6}), score {:.2}",
+                alignment.offset_ms as f64 / 1_000.0,
+                ratio.num(),
+                ratio.den(),
+                ratio.to_f64(),
+                alignment.score
             );
-            edit_document(&input, &output, output_format, |document| {
-                ops::sync_document(document, source_a, target_a, source_b, target_b)
-            })?;
-            status!("synchronised cues using two reference points");
+            if alignment.score < align::MIN_SCORE && !force {
+                return Err(Error::AlignmentScoreTooLow {
+                    score: alignment.score,
+                    threshold: align::MIN_SCORE,
+                });
+            }
+            // Cues moved before zero are reported through the warnings buffer.
+            align::apply(&mut subtitle, &alignment)?;
+            write_subtitle(&output, &subtitle, output_format)?;
+            status!("synchronised cues automatically");
         }
         Command::Clamp { input, output, start, end } => {
             let lower = ops::parse_time(&start)?;

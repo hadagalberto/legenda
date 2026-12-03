@@ -100,6 +100,17 @@ pub enum Error {
     )]
     CannotInferOutputFormat { extension: String },
 
+    /// Automatic synchronisation could not be computed.
+    #[error("automatic sync failed: {0}")]
+    AlignmentFailed(String),
+
+    /// The best automatic alignment is not convincing enough to write.
+    #[error(
+        "automatic sync is unreliable (score {score:.2} < {threshold:.2}); nothing was written. \
+         Check the inputs, or pass --force to write it anyway"
+    )]
+    AlignmentScoreTooLow { score: f64, threshold: f64 },
+
     /// Writing a converted subtitle to standard output needs an explicit
     /// target format, because there is no file extension to infer it from.
     #[error("writing to standard output (`-`) needs --to <srt|vtt|ass> (or --output-format)")]

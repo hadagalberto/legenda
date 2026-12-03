@@ -404,3 +404,150 @@ fn one_bad_block_is_skipped_with_a_warning_unless_strict() {
     assert_eq!(result.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&result.stderr).contains("block 2 has no '-->'"));
 }
+
+// ---------------------------------------------------------------------------
+// Item 8 (2026-12 plan): automatic sync against a reference or audio
+// ---------------------------------------------------------------------------
+
+fn srt_from_intervals(intervals: &[(i64, i64)]) -> String {
+    let stamp = |ms: i64| {
+        format!(
+            "{:02}:{:02}:{:02},{:03}",
+            ms / 3_600_000,
+            ms / 60_000 % 60,
+            ms / 1_000 % 60,
+            ms % 1_000
+        )
+    };
+    intervals
+        .iter()
+        .enumerate()
+        .map(|(index, (start, end))| {
+            format!("{}\n{} --> {}\nFala {}\n", index + 1, stamp(*start), stamp(*end), index + 1)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn srt_starts(path: &PathBuf) -> Vec<i64> {
+    let subtitle = Subtitle::decode(&std::fs::read(path).unwrap(), Format::Srt).unwrap();
+    subtitle.plain_cues().unwrap().iter().map(|cue| cue.start.as_millis().round()).collect()
+}
+
+#[test]
+fn sync_reference_shifts_a_late_subtitle_back() {
+    // 30 cues with irregular gaps (hand-written pattern) and the same cues
+    // 2.5 s late. The automatic sync must recover the reference timing.
+    let reference: Vec<(i64, i64)> = (0..30i64)
+        .map(|index| {
+            let start = 2_000 + index * 3_100 + (index * index % 7) * 230;
+            (start, start + 900 + (index % 4) * 400)
+        })
+        .collect();
+    let late: Vec<(i64, i64)> = reference.iter().map(|(s, e)| (s + 2_500, e + 2_500)).collect();
+    let directory = temp_dir();
+    let (reference_path, input, output) =
+        (directory.join("ref.srt"), directory.join("late.srt"), directory.join("out.srt"));
+    std::fs::write(&reference_path, srt_from_intervals(&reference)).unwrap();
+    std::fs::write(&input, srt_from_intervals(&late)).unwrap();
+
+    let result = run(&[
+        "sync",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        "--reference",
+        reference_path.to_str().unwrap(),
+    ]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{stderr}");
+    assert!(stderr.contains("sync: offset -2.500 s, ratio 1/1"), "{stderr}");
+    let expected: Vec<i64> = reference.iter().map(|(start, _)| *start).collect();
+    assert_eq!(srt_starts(&output), expected);
+}
+
+#[test]
+fn sync_reference_refuses_an_unrelated_subtitle_unless_forced() {
+    let directory = temp_dir();
+    let (reference_path, input, output) =
+        (directory.join("ref.srt"), directory.join("other.srt"), directory.join("out.srt"));
+    // Evenly spaced reference vs a target whose cues are far apart and long:
+    // no offset makes them agree better than chance.
+    let reference: Vec<(i64, i64)> = (0..40i64).map(|i| (i * 2_000, i * 2_000 + 1_000)).collect();
+    let other: Vec<(i64, i64)> =
+        (0..5i64).map(|i| (i * 17_000 + 300, i * 17_000 + 9_000)).collect();
+    std::fs::write(&reference_path, srt_from_intervals(&reference)).unwrap();
+    std::fs::write(&input, srt_from_intervals(&other)).unwrap();
+    let arguments = [
+        "sync",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        "--reference",
+        reference_path.to_str().unwrap(),
+    ];
+    let refused = run(&arguments);
+    assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--force"));
+    assert!(!output.exists(), "nothing may be written when the sync is refused");
+
+    let mut forced = arguments.to_vec();
+    forced.push("--force");
+    let result = run(&forced);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(output.exists());
+}
+
+#[test]
+fn sync_requires_a_method() {
+    let directory = temp_dir();
+    let input = directory.join("in.srt");
+    std::fs::write(&input, SAMPLE).unwrap();
+    let result = run(&["sync", input.to_str().unwrap(), directory.join("o.srt").to_str().unwrap()]);
+    assert_eq!(result.status.code(), Some(2));
+}
+
+#[test]
+fn sync_audio_recovers_offset() {
+    if Command::new("ffmpeg").arg("-version").output().is_err() {
+        assert!(std::env::var_os("CI").is_none(), "CI installs ffmpeg");
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            b"SKIP sync_audio_recovers_offset: ffmpeg not found on PATH\n",
+        );
+        return;
+    }
+    // Tone bursts of 1 kHz at known times; silence elsewhere. Commas inside
+    // the expression are escaped for the filtergraph parser.
+    let bursts = [(1_000, 2_000), (3_500, 4_200), (6_000, 7_500), (9_000, 9_600), (11_000, 12_500)];
+    let gate = bursts
+        .iter()
+        .map(|(start, end)| format!(r"between(t\,{}\,{})", *start as f64 / 1e3, *end as f64 / 1e3))
+        .collect::<Vec<_>>()
+        .join("+");
+    let directory = temp_dir();
+    let audio = directory.join("bursts.wav");
+    let generated = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
+        .arg(format!("aevalsrc=0.5*sin(2*PI*1000*t)*({gate}):s=16000:d=14"))
+        .arg("-y")
+        .arg(&audio)
+        .status()
+        .unwrap();
+    assert!(generated.success(), "ffmpeg could not generate the tone bursts");
+
+    // The subtitle is 1.5 s late.
+    let late: Vec<(i64, i64)> = bursts.iter().map(|(s, e)| (s + 1_500, e + 1_500)).collect();
+    let (input, output) = (directory.join("late.srt"), directory.join("out.srt"));
+    std::fs::write(&input, srt_from_intervals(&late)).unwrap();
+    let result = run(&[
+        "sync",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        "--audio",
+        audio.to_str().unwrap(),
+    ]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{stderr}");
+    for (start, (burst, _)) in srt_starts(&output).iter().zip(bursts) {
+        assert!((start - burst).abs() <= 50, "cue at {start} ms, burst at {burst} ms: {stderr}");
+    }
+}

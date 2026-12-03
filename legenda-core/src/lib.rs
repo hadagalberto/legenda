@@ -7,6 +7,7 @@
 
 #![deny(warnings)]
 
+pub mod align;
 pub mod ass;
 pub mod burn;
 pub mod convert;

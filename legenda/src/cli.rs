@@ -68,22 +68,42 @@ pub enum Command {
         #[arg(short = 't', long)]
         to: String,
     },
-    /// Apply an affine two-point synchronisation to all cues.
+    /// Resynchronise all cues: manually through two reference points, or
+    /// automatically against a correctly timed subtitle (`--reference`) or
+    /// the speech in a media file (`--audio`, needs ffmpeg). Automatic sync
+    /// finds an offset within 60 s and a frame-rate ratio among 1, 25/23.976,
+    /// 23.976/25, 25/24 and 24/25, prints them with a score, and refuses to
+    /// write when the score is below 0.25 unless `--force` is given.
+    #[command(group(
+        clap::ArgGroup::new("method").args(["from_a", "reference", "audio"]).required(true)
+    ))]
     Sync {
         input: PathBuf,
         output: PathBuf,
         /// Source timestamp of the first reference point.
-        #[arg(long, allow_hyphen_values = true)]
-        from_a: String,
+        #[arg(long, allow_hyphen_values = true, requires_all = ["to_a", "from_b", "to_b"])]
+        from_a: Option<String>,
         /// Target timestamp of the first reference point.
-        #[arg(long, allow_hyphen_values = true)]
-        to_a: String,
+        #[arg(long, allow_hyphen_values = true, requires = "from_a")]
+        to_a: Option<String>,
         /// Source timestamp of the second reference point.
-        #[arg(long, allow_hyphen_values = true)]
-        from_b: String,
+        #[arg(long, allow_hyphen_values = true, requires = "from_a")]
+        from_b: Option<String>,
         /// Target timestamp of the second reference point.
-        #[arg(long, allow_hyphen_values = true)]
-        to_b: String,
+        #[arg(long, allow_hyphen_values = true, requires = "from_a")]
+        to_b: Option<String>,
+        /// A correctly timed subtitle of the same content to align to.
+        #[arg(long)]
+        reference: Option<PathBuf>,
+        /// A video or audio file whose speech the cues should follow.
+        #[arg(long)]
+        audio: Option<PathBuf>,
+        /// Write the result even when the automatic alignment score is low.
+        #[arg(long)]
+        force: bool,
+        /// Path to the ffmpeg executable for `--audio` (default `ffmpeg`).
+        #[arg(long)]
+        ffmpeg: Option<PathBuf>,
     },
     /// Keep only cues within a time range.
     Clamp {

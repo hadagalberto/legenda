@@ -90,6 +90,7 @@ imediatamente com essas instruções quando o libass está ausente.
 | `info ENTRADA` | Mostra formato, codificação detectada, nº de falas e intervalo. |
 | `shift ENTRADA SAÍDA --by 1.5s` | Desloca todas as falas; segundos/ms com sinal ou timestamp (`--by -250ms` funciona). |
 | `scale ENTRADA SAÍDA --from 23.976 --to 25` | Conversão exata de framerate. |
+| `sync ENTRADA SAÍDA --reference REF.srt` / `--audio VÍDEO` | Ressincroniza automaticamente com uma legenda bem sincronizada ou com a fala de um vídeo (`silencedetect` do ffmpeg): deslocamento de até ±60 s e razão 1, 25/23,976, 23,976/25, 25/24 ou 24/25. Recusa pontuação baixa, a menos que use `--force`. |
 | `sync ENTRADA SAÍDA --from-a … --to-a … --from-b … --to-b …` | Sincronização afim por dois pontos. |
 | `clamp ENTRADA SAÍDA --start … --end …` | Mantém só as falas que intersectam o intervalo. |
 | `merge A B -o SAÍDA` / `split ENTRADA A B --at …` | Junta em ordem cronológica / divide. |

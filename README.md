@@ -89,6 +89,7 @@ with these instructions when libass is missing.
 | `shift IN OUT --by 1.5s` | Shift every cue; signed seconds/ms or a timestamp (`--by -250ms` works). |
 | `scale IN OUT --from 23.976 --to 25` | Exact framerate conversion. |
 | `sync IN OUT --from-a … --to-a … --from-b … --to-b …` | Two-point affine resync. |
+| `sync IN OUT --reference REF.srt` / `--audio VIDEO` | Automatic resync to a timed subtitle or to the speech in a video (ffmpeg `silencedetect`): offset within ±60 s and a 1, 25/23.976, 23.976/25, 25/24 or 24/25 ratio. Refuses a low score unless `--force`. |
 | `clamp IN OUT --start … --end …` | Keep only cues overlapping a range. |
 | `merge A B -o OUT` / `split IN A B --at …` | Concatenate chronologically / split. |
 | `strip-hi`, `strip-speakers`, `clean` | Remove `[música]`, `(risos)`, `♪…♪` and/or `JOÃO:` labels. |
