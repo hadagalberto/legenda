@@ -12,8 +12,9 @@ O `legenda` lê e escreve SRT, WebVTT e ASS/SSA com leitura tolerante
 (detecção de codificação, BOMs, quebras de linha mistas). `convert` para o
 mesmo formato devolve o documento inalterado, e as edições de tempo mantêm
 estilos e comentários ASS e o layout WebVTT; a conversão entre formatos
-mantém o que o formato de destino consegue expressar. Aplica deslocamento, escalonamento, sincronização, reflow e
-lint com timings racionais exatos; e transforma transcrições com palavras
+mantém o que o formato de destino consegue expressar. Aplica deslocamento,
+escalonamento, sincronização, reflow e lint com timings racionais exatos, e
+transforma transcrições com palavras
 timadas de WhisperX / whisper.cpp / OpenAI em legendas karaokê animadas em ASS
 para shorts verticais, prontas para queimar com ffmpeg.
 
@@ -87,7 +88,7 @@ imediatamente com essas instruções quando o libass está ausente.
 | --- | --- |
 | `convert ENTRADA SAÍDA` | Converte entre SRT, VTT e ASS (formato pela extensão; `-f`/`-t` sobrescrevem). |
 | `info ENTRADA` | Mostra formato, codificação detectada, nº de falas e intervalo. |
-| `shift ENTRADA SAÍDA --by 1.5s` | Desloca todas as falas; segundos/ms com sinal ou timestamp. |
+| `shift ENTRADA SAÍDA --by 1.5s` | Desloca todas as falas; segundos/ms com sinal ou timestamp (`--by -250ms` funciona). |
 | `scale ENTRADA SAÍDA --from 23.976 --to 25` | Conversão exata de framerate. |
 | `sync ENTRADA SAÍDA --from-a … --to-a … --from-b … --to-b …` | Sincronização afim por dois pontos. |
 | `clamp ENTRADA SAÍDA --start … --end …` | Mantém só as falas que intersectam o intervalo. |
@@ -99,6 +100,16 @@ imediatamente com essas instruções quando o libass está ausente.
 | `burn VÍDEO LEGENDA.ass -o SAÍDA.mp4` | Queima o ASS no vídeo com ffmpeg. |
 
 Use `legenda <comando> --help` para ver todas as opções.
+
+Qualquer entrada ou saída de legenda pode ser `-` para a entrada ou saída
+padrão, então os comandos se encadeiam em pipes. O formato de entrada é
+detectado pelo conteúdo; `convert` para a saída padrão exige `--to`, e os
+comandos de edição mantêm o formato de entrada. As mensagens de status vão
+para a saída de erro.
+
+```sh
+cat legendas.srt | legenda shift - - --by -2s | legenda convert - - --to vtt > legendas.vtt
+```
 
 ## Receita: WhisperX → legendas de shorts → burn
 
@@ -154,9 +165,11 @@ legenda lint legendas-reflow.srt --preset netflix-ptbr --fps 25 --json
 
 O reflow quebra depois de pontuação e antes de conjunções/preposições, nunca
 separa artigo de substantivo, equilibra as linhas com base inferior, limita
-cada fala a 5/6 s–7 s, aplica 17/13 CPS estendendo falas e deslocando as
-seguintes, e mantém intervalo mínimo de dois quadros. Falas longas demais são
-divididas em fronteiras de palavra; nenhuma palavra é perdida. O preset
+cada fala a 5/6 s–7 s, atende 17/13 CPS estendendo falas só no tempo livre
+antes da fala seguinte (as seguintes nunca se movem) e mantém intervalo
+mínimo de dois quadros. Falas longas demais são divididas em fronteiras de
+palavra dentro do próprio intervalo; nenhuma palavra é perdida. O que não
+couber fica para o `lint` relatar. O preset
 `shorts` usa uma linha por página de cerca de quatro palavras.
 
 ## Receita: lint no CI

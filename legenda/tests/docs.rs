@@ -99,14 +99,15 @@ fn documented_commands(markdown: &str) -> Vec<String> {
         if trimmed.ends_with('\\') {
             continue;
         }
-        let command = std::mem::take(&mut pending);
-        if command.starts_with("legenda ") {
-            let end = [" #", " >", " |", " &&", " ||"]
-                .iter()
-                .filter_map(|marker| command.find(marker))
-                .min()
-                .unwrap_or(command.len());
-            commands.push(command[..end].trim().to_owned());
+        let line = std::mem::take(&mut pending);
+        let line = line.find(" #").map_or(line.as_str(), |comment| &line[..comment]);
+        // Every stage of a pipeline or `&&`/`||` chain is a command of its own.
+        let stages = line.replace(" || ", " | ").replace(" && ", " | ").replace("; ", " | ");
+        for stage in stages.split(" | ").map(str::trim) {
+            if stage.starts_with("legenda ") {
+                let end = stage.find(" >").unwrap_or(stage.len());
+                commands.push(stage[..end].trim().to_owned());
+            }
         }
     }
     commands
@@ -141,13 +142,16 @@ fn readme_commands_parse() {
 #[test]
 fn extractor_joins_continuations_and_drops_redirections() {
     let markdown = "```sh\nlegenda reflow a.srt b.srt \\\n  --preset netflix-ptbr\n\
-                    legenda lint b.srt --json > report.json || code=$?\n```\n\
-                    ```yaml\nlegenda not-a-shell-block\n```\n";
+                    legenda lint b.srt --json > report.json || code=$?\n\
+                    cat a.srt | legenda shift - - --by -2s | legenda convert - - --to vtt > b.vtt\n\
+                    ```\n```yaml\nlegenda not-a-shell-block\n```\n";
     assert_eq!(
         documented_commands(markdown),
         vec![
             "legenda reflow a.srt b.srt --preset netflix-ptbr".to_owned(),
             "legenda lint b.srt --json".to_owned(),
+            "legenda shift - - --by -2s".to_owned(),
+            "legenda convert - - --to vtt".to_owned(),
         ]
     );
     assert_eq!(

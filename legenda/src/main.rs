@@ -2,8 +2,10 @@
 
 #![deny(warnings)]
 
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Command as StdCommand;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::Parser;
 use legenda::cli::{Cli, Command};
@@ -17,6 +19,22 @@ use legenda_core::reflow::{self, Preset};
 use legenda_core::time::Time;
 use legenda_core::transcript;
 use legenda_core::{ass, convert, Error, Format, Subtitle};
+
+/// Set once a subtitle has been written to standard output, so that status
+/// messages printed afterwards go to standard error instead.
+static STDOUT_CARRIES_DATA: AtomicBool = AtomicBool::new(false);
+
+/// Prints a status line on standard output, or on standard error when
+/// standard output carries the subtitle itself.
+macro_rules! status {
+    ($($argument:tt)*) => {
+        if STDOUT_CARRIES_DATA.load(Ordering::Relaxed) {
+            eprintln!($($argument)*);
+        } else {
+            println!($($argument)*);
+        }
+    };
+}
 
 fn main() {
     let code = run();
@@ -56,13 +74,14 @@ fn execute() -> Result<i32> {
                 Some(name) => parse_format_name(&name)?,
                 None => match output_format {
                     Some(format) => format,
+                    None if is_stdio(&output) => return Err(Error::StdoutNeedsFormat),
                     None => ops::output_format_from_path(&source_format, &output)?,
                 },
             };
             let subtitle = Subtitle::decode(&bytes, source_format)?;
             let converted = convert::convert(&subtitle, target_format)?;
             write_bytes(&output, &converted.encode()?)?;
-            println!(
+            status!(
                 "converted {} -> {} ({} cues)",
                 source_format.name(),
                 target_format.name(),
@@ -91,7 +110,7 @@ fn execute() -> Result<i32> {
             edit_document(&input, &output, output_format, |document| {
                 ops::shift_document(document, delta).map(|_| ())
             })?;
-            println!("shifted cues by {by}");
+            status!("shifted cues by {by}");
         }
         Command::Scale { input, output, from, to } => {
             let source = FrameRate::parse(&from)?;
@@ -99,7 +118,7 @@ fn execute() -> Result<i32> {
             edit_document(&input, &output, output_format, |document| {
                 ops::scale_document(document, source, target)
             })?;
-            println!("scaled cues from {source} fps to {target} fps");
+            status!("scaled cues from {source} fps to {target} fps");
         }
         Command::Sync { input, output, from_a, to_a, from_b, to_b } => {
             let (source_a, target_a, source_b, target_b) = (
@@ -111,7 +130,7 @@ fn execute() -> Result<i32> {
             edit_document(&input, &output, output_format, |document| {
                 ops::sync_document(document, source_a, target_a, source_b, target_b)
             })?;
-            println!("synchronised cues using two reference points");
+            status!("synchronised cues using two reference points");
         }
         Command::Clamp { input, output, start, end } => {
             let lower = ops::parse_time(&start)?;
@@ -119,7 +138,7 @@ fn execute() -> Result<i32> {
             edit_document(&input, &output, output_format, |document| {
                 ops::clamp_document(document, lower, upper)
             })?;
-            println!("clamped cues to [{start}, {end}]");
+            status!("clamped cues to [{start}, {end}]");
         }
         Command::Merge { inputs, output } => {
             let (inputs, output) = match output {
@@ -137,7 +156,7 @@ fn execute() -> Result<i32> {
             let merged = ops::merge(&documents)?;
             let count = merged.plain_cues()?.len();
             write_subtitle(&output, &merged, output_format)?;
-            println!("merged {} files into {count} cues", inputs.len());
+            status!("merged {} files into {count} cues", inputs.len());
         }
         Command::Split { input, first, second, at } => {
             let boundary = ops::parse_time(&at)?;
@@ -145,7 +164,7 @@ fn execute() -> Result<i32> {
             let (head, tail) = ops::split_at_time(&subtitle, boundary)?;
             write_subtitle(&first, &head, output_format)?;
             write_subtitle(&second, &tail, output_format)?;
-            println!(
+            status!(
                 "split at {at}: {} / {} cues",
                 head.plain_cues()?.len(),
                 tail.plain_cues()?.len()
@@ -166,19 +185,19 @@ fn execute() -> Result<i32> {
                     text
                 })
             })?;
-            println!("cleaned cues");
+            status!("cleaned cues");
         }
         Command::StripHi { input, output } => {
             edit_document(&input, &output, output_format, |document| {
                 document.edit_text(ops::strip_hearing_impaired_text)
             })?;
-            println!("removed hearing-impaired annotations");
+            status!("removed hearing-impaired annotations");
         }
         Command::StripSpeakers { input, output } => {
             edit_document(&input, &output, output_format, |document| {
                 document.edit_text(ops::strip_speaker_labels_text)
             })?;
-            println!("removed speaker labels");
+            status!("removed speaker labels");
         }
         Command::Lint { input, json, preset, fps, children } => {
             let (subtitle, _) = read_subtitle(&input, None)?;
@@ -214,7 +233,7 @@ fn execute() -> Result<i32> {
             reflow::reflow(&mut cues, &options)?;
             let result = ops::with_cues(&subtitle, &cues)?;
             write_subtitle(&output, &result, output_format)?;
-            println!("reflowed {} cues with preset {}", cues.len(), selected.name());
+            status!("reflowed {} cues with preset {}", cues.len(), selected.name());
         }
         Command::Karaoke {
             input,
@@ -324,8 +343,19 @@ fn execute() -> Result<i32> {
     Ok(0)
 }
 
+/// `-` stands for standard input or standard output.
+fn is_stdio(path: &Path) -> bool {
+    path.as_os_str() == "-"
+}
+
 fn read_bytes(path: &Path) -> Result<Vec<u8>> {
-    std::fs::read(path).map_err(|source| Error::IoWithPath { path: path.to_owned(), source })
+    let io_error = |source| Error::IoWithPath { path: path.to_owned(), source };
+    if is_stdio(path) {
+        let mut bytes = Vec::new();
+        std::io::stdin().lock().read_to_end(&mut bytes).map_err(io_error)?;
+        return Ok(bytes);
+    }
+    std::fs::read(path).map_err(io_error)
 }
 
 fn read_text(path: &Path) -> Result<String> {
@@ -334,8 +364,14 @@ fn read_text(path: &Path) -> Result<String> {
 }
 
 fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
-    std::fs::write(path, bytes)
-        .map_err(|source| Error::IoWithPath { path: path.to_owned(), source })
+    let io_error = |source| Error::IoWithPath { path: path.to_owned(), source };
+    if is_stdio(path) {
+        STDOUT_CARRIES_DATA.store(true, Ordering::Relaxed);
+        let mut stdout = std::io::stdout().lock();
+        stdout.write_all(bytes).map_err(io_error)?;
+        return stdout.flush().map_err(io_error);
+    }
+    std::fs::write(path, bytes).map_err(io_error)
 }
 
 fn read_subtitle(path: &Path, format: Option<&str>) -> Result<(Subtitle, Format)> {
@@ -350,6 +386,8 @@ fn read_subtitle(path: &Path, format: Option<&str>) -> Result<(Subtitle, Format)
 fn write_subtitle(path: &Path, subtitle: &Subtitle, format: Option<Format>) -> Result<()> {
     let target = match format {
         Some(format) => format,
+        // Standard output has no extension: keep the input format.
+        None if is_stdio(path) => subtitle.format(),
         None => ops::output_format(subtitle, path)?,
     };
     let converted = convert::convert(subtitle, target)?;

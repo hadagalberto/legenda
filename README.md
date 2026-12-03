@@ -12,8 +12,8 @@ A fast Rust CLI and library for creators' subtitles.
 handling (encoding detection, BOMs, mixed line endings). `convert` to the same
 format writes the document back unchanged, and timing edits keep ASS styles,
 comments and WebVTT layout; cross-format conversion keeps what the target
-format can express (see `legenda-core/src/convert.rs`). It shifts, rescales, synchronises, reflows and lints cues with
-exact rational timing; and turns WhisperX / whisper.cpp / OpenAI word-level
+format can express (see `legenda-core/src/convert.rs`). It shifts, rescales,
+synchronises, reflows and lints cues with exact rational timing, and turns WhisperX / whisper.cpp / OpenAI word-level
 transcripts into animated karaoke-style ASS captions for vertical shorts,
 ready to burn in with ffmpeg.
 
@@ -86,7 +86,7 @@ with these instructions when libass is missing.
 | --- | --- |
 | `convert IN OUT` | Convert between SRT, VTT and ASS (format from extension; `-f`/`-t` override). |
 | `info IN` | Report format, detected encoding, cue count and timing range. |
-| `shift IN OUT --by 1.5s` | Shift every cue; signed seconds/ms or a timestamp. |
+| `shift IN OUT --by 1.5s` | Shift every cue; signed seconds/ms or a timestamp (`--by -250ms` works). |
 | `scale IN OUT --from 23.976 --to 25` | Exact framerate conversion. |
 | `sync IN OUT --from-a … --to-a … --from-b … --to-b …` | Two-point affine resync. |
 | `clamp IN OUT --start … --end …` | Keep only cues overlapping a range. |
@@ -98,6 +98,15 @@ with these instructions when libass is missing.
 | `burn VIDEO CAPTIONS.ass -o OUT.mp4` | Burn ASS into video with ffmpeg. |
 
 Run `legenda <command> --help` for every flag.
+
+Any subtitle input or output may be `-` for standard input or output, so
+commands compose in pipes. The input format is then detected from the
+content; `convert` to standard output needs `--to`, while the editing
+commands keep the input format. Status messages move to standard error.
+
+```sh
+cat legendas.srt | legenda shift - - --by -2s | legenda convert - - --to vtt > legendas.vtt
+```
 
 ## Recipe: WhisperX → shorts captions → burn
 
@@ -151,9 +160,10 @@ legenda lint legendas-reflow.srt --preset netflix-ptbr --fps 25 --json
 
 Reflow breaks after punctuation and before conjunctions/prepositions, never
 splits an article from its noun, balances lines bottom-heavy, bounds each cue
-to 5/6 s–7 s, enforces 17/13 CPS by extending events and shifting later cues,
-and keeps a two-frame minimum gap. Overlong events are split at word
-boundaries; no words are lost. The `shorts` preset uses one line per page of
+to 5/6 s–7 s, meets 17/13 CPS by extending events only into the free time
+before the next cue (later cues never move), and keeps a two-frame minimum
+gap. Overlong events are split at word boundaries inside their own time
+interval; no words are lost. What cannot fit is left for `lint` to report. The `shorts` preset uses one line per page of
 roughly four words.
 
 ## Recipe: lint in CI

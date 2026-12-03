@@ -280,3 +280,98 @@ fn reflow_command_enforces_preset_limits() {
         String::from_utf8_lossy(&lint_result.stdout)
     );
 }
+
+// ---------------------------------------------------------------------------
+// Item 7 (2026-12 plan): negative times without `=`, and `-` for stdin/stdout
+// ---------------------------------------------------------------------------
+
+fn run_with_stdin(arguments: &[&str], stdin: &[u8]) -> Output {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_legenda"))
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn negative_shift_without_equals() {
+    // `--by -1s` used to fail with "unexpected argument '-1' found"; only
+    // `--by=-1s` worked although `shift --help` advertises `-250ms`.
+    let directory = temp_dir();
+    let input = directory.join("in.srt");
+    let output = directory.join("out.srt");
+    std::fs::write(&input, "1\n00:00:10,000 --> 00:00:11,000\nDez\n").unwrap();
+
+    let result = run(&["shift", input.to_str().unwrap(), output.to_str().unwrap(), "--by", "-1s"]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let text = std::fs::read_to_string(&output).unwrap();
+    assert!(text.contains("00:00:09,000 --> 00:00:10,000"), "{text}");
+}
+
+#[test]
+fn negative_sync_and_clamp_values_parse_without_equals() {
+    let directory = temp_dir();
+    let input = directory.join("in.srt");
+    std::fs::write(&input, SAMPLE).unwrap();
+    let output = directory.join("out.srt");
+    // Map 1 s -> 0 s and 3 s -> 2 s: a -1 s shift expressed through sync.
+    let result = run(&[
+        "sync",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        "--from-a",
+        "1s",
+        "--to-a",
+        "0s",
+        "--from-b",
+        "3s",
+        "--to-b",
+        "2s",
+    ]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    // A negative lower bound keeps every cue.
+    let result = run(&[
+        "clamp",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        "--start",
+        "-5s",
+        "--end",
+        "10s",
+    ]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(cue_texts(&output), vec!["Olá, mundo".to_owned(), "Até logo".to_owned()]);
+}
+
+#[test]
+fn stdin_to_stdout_pipeline() {
+    let result = run_with_stdin(&["convert", "-", "-", "--to", "vtt"], SAMPLE.as_bytes());
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    assert!(stdout.starts_with("WEBVTT"), "{stdout}");
+    assert!(stdout.contains("00:00:01.000 --> 00:00:02.000\nOlá, mundo"), "{stdout}");
+    // The status line must not corrupt the subtitle on stdout.
+    assert!(!stdout.contains("converted"), "{stdout}");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("converted srt -> vtt"));
+}
+
+#[test]
+fn stdout_without_target_format_is_an_error_for_convert() {
+    let result = run_with_stdin(&["convert", "-", "-"], SAMPLE.as_bytes());
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("--to"));
+}
+
+#[test]
+fn edits_to_stdout_keep_the_input_format() {
+    let result = run_with_stdin(&["shift", "-", "-", "--by", "-500ms"], SAMPLE.as_bytes());
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    assert!(stdout.starts_with("1\n00:00:00,500 --> 00:00:01,500\n"), "{stdout}");
+}

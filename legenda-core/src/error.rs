@@ -99,6 +99,11 @@ pub enum Error {
          (or --output-format) or use a recognised extension"
     )]
     CannotInferOutputFormat { extension: String },
+
+    /// Writing a converted subtitle to standard output needs an explicit
+    /// target format, because there is no file extension to infer it from.
+    #[error("writing to standard output (`-`) needs --to <srt|vtt|ass> (or --output-format)")]
+    StdoutNeedsFormat,
 }
 
 /// Convenience result type for the crate.

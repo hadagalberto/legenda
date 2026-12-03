@@ -8,6 +8,12 @@ use clap::{Parser, Subcommand};
 /// The `legenda` command line.
 #[derive(Debug, Parser)]
 #[command(name = "legenda", version, about = "Fast subtitle parsing, writing and conversion")]
+///
+/// Every subtitle input may be `-` for standard input; the format is then
+/// detected from the content. Every subtitle output may be `-` for standard
+/// output: `convert` then needs `--to`, and the editing commands keep the
+/// input format unless `--output-format` says otherwise. Status messages go
+/// to standard error whenever standard output carries a subtitle.
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -20,9 +26,9 @@ pub struct Cli {
 pub enum Command {
     /// Convert a subtitle file to another format.
     Convert {
-        /// Input subtitle file.
+        /// Input subtitle file (`-` reads standard input).
         input: PathBuf,
-        /// Output subtitle file.
+        /// Output subtitle file (`-` writes standard output and needs `--to`).
         output: PathBuf,
         /// Override the input format (inferred from the extension by default).
         #[arg(short = 'f', long)]
@@ -44,7 +50,7 @@ pub enum Command {
         input: PathBuf,
         output: PathBuf,
         /// Signed time offset.
-        #[arg(short = 'b', long)]
+        #[arg(short = 'b', long, allow_hyphen_values = true)]
         by: String,
     },
     /// Convert timings exactly between frame rates (e.g. 23.976 -> 25).
@@ -63,16 +69,16 @@ pub enum Command {
         input: PathBuf,
         output: PathBuf,
         /// Source timestamp of the first reference point.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         from_a: String,
         /// Target timestamp of the first reference point.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         to_a: String,
         /// Source timestamp of the second reference point.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         from_b: String,
         /// Target timestamp of the second reference point.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         to_b: String,
     },
     /// Keep only cues within a time range.
@@ -80,10 +86,10 @@ pub enum Command {
         input: PathBuf,
         output: PathBuf,
         /// Lower bound (inclusive).
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         start: String,
         /// Upper bound (inclusive).
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         end: String,
     },
     /// Merge several subtitle files chronologically into one.
@@ -104,7 +110,7 @@ pub enum Command {
         /// Output file for the remaining cues.
         second: PathBuf,
         /// Split timestamp.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         at: String,
     },
     /// Remove hearing-impaired annotations and/or speaker labels.
