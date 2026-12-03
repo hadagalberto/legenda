@@ -8,6 +8,33 @@ pub(crate) fn normalize_newlines(input: &str) -> String {
 
 /// Splits a document into cue blocks, treating blank (or whitespace-only)
 /// lines as separators and collapsing runs of them into one.
+/// Like [`split_blocks`], but also returns the 1-based source line where each
+/// block starts. Used by tolerant parsers to report the damaged block.
+pub(crate) fn split_blocks_with_lines(input: &str) -> Vec<(usize, String)> {
+    let mut blocks = Vec::new();
+    let mut current = String::new();
+    let mut start_line = 0;
+
+    for (index, line) in input.lines().enumerate() {
+        if line.trim().is_empty() {
+            if !current.trim().is_empty() {
+                blocks.push((start_line, std::mem::take(&mut current)));
+            }
+        } else {
+            if current.is_empty() {
+                start_line = index + 1;
+            } else {
+                current.push('\n');
+            }
+            current.push_str(line);
+        }
+    }
+    if !current.trim().is_empty() {
+        blocks.push((start_line, current));
+    }
+    blocks
+}
+
 pub(crate) fn split_blocks(input: &str) -> Vec<String> {
     let mut blocks = Vec::new();
     let mut current = String::new();

@@ -10,6 +10,30 @@ use crate::srt::{self, SrtDocument};
 use crate::time::Time;
 use crate::vtt::{self, VttBlock, VttCue, WebVttDocument};
 
+/// Parser strictness.
+///
+/// The default is tolerant: a single damaged cue block is skipped and reported
+/// as a warning instead of failing the whole file. Pass
+/// [`ParseOptions::strict`] to restore the old all-or-nothing behaviour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ParseOptions {
+    pub strict: bool,
+}
+
+impl ParseOptions {
+    pub const fn tolerant() -> Self {
+        Self { strict: false }
+    }
+
+    pub const fn strict() -> Self {
+        Self { strict: true }
+    }
+
+    pub const fn with_strict(strict: bool) -> Self {
+        Self { strict }
+    }
+}
+
 /// Supported subtitle formats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -76,6 +100,25 @@ pub struct PlainCue {
     pub end: Time,
     /// Neutral markup: SRT/WebVTT-style inline tags.
     pub text: String,
+    /// Numpad position (`1`..`9`) from an SRT `{\anN}` or ASS `\anN` tag.
+    ///
+    /// `None` means the cue uses the format's default position. The attribute
+    /// is structural: it is never emitted as visible text.
+    pub alignment: Option<u8>,
+    /// WebVTT `<v Name>` voice, mapped to the ASS `Name` field.
+    pub speaker: Option<String>,
+}
+
+impl Default for PlainCue {
+    fn default() -> Self {
+        Self {
+            start: Time::ZERO,
+            end: Time::ZERO,
+            text: String::new(),
+            alignment: None,
+            speaker: None,
+        }
+    }
 }
 
 /// A parsed subtitle document in one of the supported formats.
@@ -87,12 +130,22 @@ pub enum Subtitle {
 }
 
 impl Subtitle {
-    /// Decodes the bytes (including encoding detection) and parses the format.
+    /// Decodes the bytes (including encoding detection) and parses the format
+    /// using the tolerant default options.
     pub fn decode(bytes: &[u8], format: Format) -> Result<Self> {
+        Self::decode_with_options(bytes, format, ParseOptions::default())
+    }
+
+    /// Decodes and parses with explicit strictness options.
+    pub fn decode_with_options(
+        bytes: &[u8],
+        format: Format,
+        options: ParseOptions,
+    ) -> Result<Self> {
         let (text, _) = encoding::decode(bytes);
         Ok(match format {
-            Format::Srt => Self::Srt(srt::parse(&text)?),
-            Format::Vtt => Self::Vtt(vtt::parse(&text)?),
+            Format::Srt => Self::Srt(srt::parse_with_options(&text, options)?),
+            Format::Vtt => Self::Vtt(vtt::parse_with_options(&text, options)?),
             Format::Ass => Self::Ass(ass::parse(&text)?),
         })
     }
@@ -189,7 +242,16 @@ impl Subtitle {
             Self::Srt(document) => document
                 .cues
                 .iter()
-                .map(|cue| PlainCue { start: cue.start, end: cue.end, text: cue.text.clone() })
+                .map(|cue| {
+                    let (text, alignment) = crate::srt::split_alignment(&cue.text);
+                    PlainCue {
+                        start: cue.start,
+                        end: cue.end,
+                        text,
+                        alignment,
+                        speaker: None,
+                    }
+                })
                 .collect(),
             Self::Vtt(document) => document
                 .blocks
@@ -198,20 +260,131 @@ impl Subtitle {
                     VttBlock::Cue(cue) => Some(cue),
                     VttBlock::Raw(_) => None,
                 })
-                .map(|cue| PlainCue { start: cue.start, end: cue.end, text: cue.text.clone() })
+                .map(|cue| {
+                    let (text, speaker) = crate::vtt::to_plain_text(&cue.text);
+                    PlainCue {
+                        start: cue.start,
+                        end: cue.end,
+                        text,
+                        alignment: crate::vtt::alignment_from_settings(&cue.settings),
+                        speaker,
+                    }
+                })
                 .collect(),
             Self::Ass(document) => {
                 let mut cues = Vec::new();
                 for (format, event) in document.dialogues() {
+                    let raw = event.text(format)?;
                     cues.push(PlainCue {
                         start: event.start(format)?,
                         end: event.end(format)?,
-                        text: ass_to_plain_text(event.text(format)?),
+                        text: ass_to_plain_text(raw),
+                        alignment: crate::ass::alignment_from_text(raw),
+                        speaker: event
+                            .field(format, "Name")
+                            .filter(|name| !name.trim().is_empty())
+                            .map(str::to_owned),
                     });
                 }
                 cues
             }
         })
+    }
+
+    /// Rewrites every time in the document through `f`.
+    ///
+    /// Format-specific structure is preserved: ASS only rewrites the
+    /// `Start`/`End` fields of `Dialogue:`/`Comment:` lines, WebVTT rewrites
+    /// the cue timing line and every inline `<hh:mm:ss.ttt>` timestamp, and SRT
+    /// keeps the original cue text bytes. A cue whose start or end maps to
+    /// `None` is removed.
+    pub fn map_times(&mut self, f: impl Fn(Time) -> Option<Time>) -> Result<()> {
+        self.map_native(|start, end| Some((f(start)?, f(end)?)), &f)
+    }
+
+    /// Like [`Subtitle::map_times`], but the cue callback sees both endpoints
+    /// so operations such as `shift` can clamp a start while dropping a cue
+    /// whose end leaves the timeline. `inline` maps inline WebVTT timestamps.
+    pub(crate) fn map_cue_times(
+        &mut self,
+        cues: impl Fn(Time, Time) -> Option<(Time, Time)>,
+        inline: impl Fn(Time) -> Option<Time>,
+    ) -> Result<()> {
+        self.map_native(cues, &inline)
+    }
+
+    fn map_native(
+        &mut self,
+        cue_map: impl Fn(Time, Time) -> Option<(Time, Time)>,
+        inline: &impl Fn(Time) -> Option<Time>,
+    ) -> Result<()> {
+        match self {
+            Self::Srt(document) => {
+                let mut kept = Vec::with_capacity(document.cues.len());
+                for mut cue in document.cues.drain(..) {
+                    if let Some((start, end)) = cue_map(cue.start, cue.end) {
+                        cue.start = start;
+                        cue.end = end;
+                        kept.push(cue);
+                    }
+                }
+                document.cues = kept;
+            }
+            Self::Vtt(document) => {
+                let mut kept = Vec::with_capacity(document.blocks.len());
+                for block in document.blocks.drain(..) {
+                    match block {
+                        VttBlock::Cue(mut cue) => {
+                            let Some((start, end)) = cue_map(cue.start, cue.end) else {
+                                continue;
+                            };
+                            cue.start = start;
+                            cue.end = end;
+                            cue.text = crate::vtt::map_inline_timestamps(&cue.text, inline);
+                            kept.push(VttBlock::Cue(cue));
+                        }
+                        other => kept.push(other),
+                    }
+                }
+                document.blocks = kept;
+            }
+            Self::Ass(document) => {
+                for section in &mut document.sections {
+                    let AssSection::Events { format, events, .. } = section else {
+                        continue;
+                    };
+                    let start_index = field_index(format, "Start");
+                    let end_index = field_index(format, "End");
+                    let (Some(start_index), Some(end_index)) = (start_index, end_index) else {
+                        continue;
+                    };
+                    let mut kept = Vec::with_capacity(events.len());
+                    for mut event in events.drain(..) {
+                        let is_dialogue = event.kind.eq_ignore_ascii_case("Dialogue");
+                        if !is_dialogue && !event.kind.eq_ignore_ascii_case("Comment") {
+                            kept.push(event);
+                            continue;
+                        }
+                        let start = Time::parse_ass(&event.values[start_index])?;
+                        let end = Time::parse_ass(&event.values[end_index])?;
+                        match cue_map(start, end) {
+                            Some((start, end)) => {
+                                set_field(&mut event, start_index, start.format_ass());
+                                set_field(&mut event, end_index, end.format_ass());
+                                kept.push(event);
+                            }
+                            None if is_dialogue => {}
+                            // A Comment without a representable time stays in
+                            // the file untouched; removing it would lose data
+                            // the user did not ask to edit.
+                            None => kept.push(event),
+                        }
+                    }
+                    *events = kept;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Builds a document in `format` from neutral cues.
@@ -225,7 +398,7 @@ impl Subtitle {
                         index: position as u32 + 1,
                         start: cue.start,
                         end: cue.end,
-                        text: cue.text.clone(),
+                        text: crate::srt::with_alignment(&cue.text, cue.alignment),
                     })
                     .collect(),
             }),
@@ -234,12 +407,16 @@ impl Subtitle {
                 blocks: cues
                     .iter()
                     .map(|cue| {
+                        let mut text = crate::vtt::from_plain_text(&cue.text);
+                        if let Some(speaker) = &cue.speaker {
+                            text = format!("<v {speaker}>{text}</v>");
+                        }
                         VttBlock::Cue(VttCue {
                             id: None,
                             start: cue.start,
                             end: cue.end,
-                            settings: String::new(),
-                            text: cue.text.clone(),
+                            settings: crate::vtt::settings_from_alignment(cue.alignment),
+                            text,
                         })
                     })
                     .collect(),
@@ -247,6 +424,10 @@ impl Subtitle {
             Format::Ass => Self::Ass(ass_from_plain(cues)),
         })
     }
+}
+
+fn field_index(format: &[String], name: &str) -> Option<usize> {
+    format.iter().position(|field| field.eq_ignore_ascii_case(name))
 }
 
 fn check_count(expected: usize, actual: usize) -> Result<()> {
