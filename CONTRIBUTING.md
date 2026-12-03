@@ -57,6 +57,22 @@ cause instead.
 
   Then review the diff before committing. On PowerShell set the variable with
   `$env:INSTA_UPDATE='always'` first.
+- **A snapshot is not an oracle.** The insta snapshots record what the
+  writers produce, so they cannot tell a correct change from a regression.
+  Every snapshot change must come with an assertion whose expected value was
+  derived by hand (from the format spec, a fixture you read, or reasoning
+  written in a comment) and never copied from the library's output. Read
+  every `.snap.new` diff line by line before accepting it.
+- Independent oracles:
+  - `legenda/tests/preserve.rs` runs the CLI on rich ASS/WebVTT fixtures and
+    checks that every line an edit should not touch comes back unchanged.
+  - `legenda/tests/oracle_ffmpeg.rs` converts every `srt_*`, `vtt_*` and
+    `ass_*` text fixture with both `legenda convert` and ffmpeg and compares
+    cue count, millisecond timing and visible text, read by a small SRT
+    reader that shares no code with `legenda-core`. Known, explained
+    differences are listed in `known_divergence` with their reason. The test
+    prints the ffmpeg version it used, and a `SKIP` line when ffmpeg is not
+    installed (it never skips in CI). Add new fixtures there too.
 - Property tests cover shift/unshift identity, exact scale round trips,
   sync/inverse identity, sorted non-overlapping results after fix operations,
   reflow word preservation and line/CPS limits, page grouping and per-format
