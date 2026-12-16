@@ -122,6 +122,13 @@ item table and the tests that cover each item.
     RGB frames at every word midpoint and checks both the highlight colour and
     the left/right 2% safe-area edges.
 
+### Security
+
+- `serde_json` is updated from 1.0.154 to 1.0.157 in `Cargo.lock`, and
+  `legenda-core` now requires at least 1.0.157. This clears RUSTSEC-2026-0649,
+  RUSTSEC-2026-0650 (stack overflow when parsing untrusted JSON into `Value`,
+  which is how transcripts are read) and RUSTSEC-2026-0659.
+
 ## 0.1.0 — 2026-11-20
 
 First version of the CLI and library for creators' subtitles. It was not
