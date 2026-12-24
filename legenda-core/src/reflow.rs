@@ -546,7 +546,12 @@ fn regroup_texts(
 
 /// Sorts cues chronologically and restores the minimum gap by pulling the
 /// earlier cue's end back. Unlike `ops::sort_and_fix_gaps` this never moves a
-/// later cue's start, which is the core of the CPS-desync finding.
+/// cue's start, which is the core of the CPS-desync finding.
+///
+/// A cue that would be left with less than one minimum gap on screen (two
+/// cues that start together, or nearly so) keeps its end: shortening it would
+/// hide its text and moving the later cue would desynchronise it. `lint`
+/// reports the overlap instead.
 fn sort_and_fix_gaps_in_place(cues: &mut [PlainCue], min_gap: Time) -> Result<()> {
     cues.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| a.end.cmp(&b.end)));
     let gap = min_gap.as_rational();
@@ -557,23 +562,9 @@ fn sort_and_fix_gaps_in_place(cues: &mut [PlainCue], min_gap: Time) -> Result<()
     }
     for index in 0..cues.len().saturating_sub(1) {
         let latest_end = cues[index + 1].start.as_rational().checked_sub(gap)?;
-        if cues[index].end.as_rational() > latest_end {
+        let room = latest_end.checked_sub(cues[index].start.as_rational())?;
+        if cues[index].end.as_rational() > latest_end && room > Rational::ZERO && room >= gap {
             cues[index].end = Time::from_rational_seconds(latest_end);
-        }
-        if cues[index].end <= cues[index].start {
-            cues[index].end = Time::from_millis(cues[index].start.as_millis().num() + 1);
-        }
-        // If the previous cue had no room to shrink, nudge the following cues
-        // by the few milliseconds still needed. This is a gap repair, never a
-        // CPS-driven shift of seconds.
-        let required_start = time_add(cues[index].end, gap)?;
-        if cues[index + 1].start < required_start {
-            let shift =
-                required_start.as_rational().checked_sub(cues[index + 1].start.as_rational())?;
-            for following in cues.iter_mut().skip(index + 1) {
-                following.start = time_add(following.start, shift)?;
-                following.end = time_add(following.end, shift)?;
-            }
         }
     }
     Ok(())

@@ -47,6 +47,12 @@ item table and the tests that cover each item.
 
 ### Fixed
 
+- **2026-12-24 audit** (see `docs/AUDIT-2026-12-24.md`)
+  - `reflow` no longer shifts every later cue when two cues start together
+    (dialogue plus an on-screen sign). Each such pair added 85 ms of drift and
+    cut one of the two cues to 1 ms; both now keep their times and `lint`
+    reports the overlap. Overlapping cues with fractional-millisecond times
+    (TTML frames) no longer get an end minutes too late.
 - **2026-12 improvement round**
   - SRT `{\an8}` becomes an ASS `\an8` override and WebVTT `line:0`, and
     comes back when converting to SRT, instead of showing as visible text.
