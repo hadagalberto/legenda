@@ -325,8 +325,11 @@ fn segment_bounds(segment: &Value, raw: &[RawWord]) -> Result<(Time, Time)> {
 ///
 /// Words with a known start or end keep it exactly. An unknown start is set to
 /// the previous word's end (or the segment start); an unknown end is the
-/// start plus a length proportional to the word's character count, capped at
-/// the next known start and at the segment end for the last word.
+/// start plus a length proportional to the word's character count. A run of
+/// words without an end shares the time up to the next known time (or the
+/// segment end) in the same proportion when it would not fit, so words never
+/// overlap or end before they start. WhisperX leaves numbers such as `2024`
+/// untimed, so runs of several such words are common.
 fn interpolate_word_timings(
     raw: &[RawWord],
     segment_start: Time,
@@ -352,9 +355,36 @@ fn interpolate_word_timings(
 
     let mut words = Vec::with_capacity(raw.len());
     let mut previous_end = start;
+    // The run of words without a known end being filled: where it stops and
+    // the duration per unit of weight inside it.
+    let mut run_end = 0;
+    let mut run_rate = rate;
     for (index, source) in raw.iter().enumerate() {
-        let duration = weights[index] * rate;
         let word_start = source.start.map(Time::as_rational).unwrap_or(previous_end);
+        if index >= run_end {
+            run_end = index + 1;
+            run_rate = rate;
+            if source.end.is_none() {
+                while raw.get(run_end).is_some_and(|word| word.start.is_none()) {
+                    run_end += 1;
+                    if raw[run_end - 1].end.is_some() {
+                        break;
+                    }
+                }
+                let known_end = raw[run_end - 1].end;
+                let next_start = raw.get(run_end).and_then(|word| word.start);
+                let limit = known_end.or(next_start).map(Time::as_rational).unwrap_or(end);
+                let weight = weights[index..run_end]
+                    .iter()
+                    .copied()
+                    .fold(Rational::ZERO, |sum, weight| sum + weight);
+                let available = (limit - word_start).max(Rational::ZERO);
+                if weight * rate > available {
+                    run_rate = available / weight;
+                }
+            }
+        }
+        let duration = weights[index] * run_rate;
         let mut word_end = source.end.map(Time::as_rational).unwrap_or(word_start + duration);
         if word_end <= word_start {
             word_end = word_start + duration;
@@ -363,11 +393,11 @@ fn interpolate_word_timings(
             raw.get(index + 1).and_then(|word| word.start).map(Time::as_rational)
         {
             if word_end > next_start {
-                word_end = next_start;
+                word_end = next_start.max(word_start);
             }
         }
         if index + 1 == raw.len() && word_end > end {
-            word_end = end;
+            word_end = end.max(word_start);
         }
         words.push(Word {
             text: source.text.clone(),

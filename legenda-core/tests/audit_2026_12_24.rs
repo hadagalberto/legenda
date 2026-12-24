@@ -4,6 +4,7 @@
 //! specification or ffmpeg's behaviour, never copied from the library.
 
 use legenda_core::reflow::{reflow, ReflowOptions};
+use legenda_core::transcript::{parse_transcript, Word};
 use legenda_core::{FrameRate, PlainCue, Rational, ReflowPreset, Time};
 
 fn cue(start_ms: i64, end_ms: i64, text: &str) -> PlainCue {
@@ -58,4 +59,52 @@ fn reflow_still_trims_an_overlap_that_has_room() {
     reflow(&mut cues, &options).unwrap();
     assert_eq!(interval(&cues[0]), (Time::from_millis(1_000), Time::from_millis(2_916)));
     assert_eq!(interval(&cues[1]), (Time::from_millis(3_000), Time::from_millis(5_000)));
+}
+
+/// `(text, start ms, end ms)` of every word; fails on a non-millisecond time.
+fn timings(words: &[Word]) -> Vec<(&str, i64, i64)> {
+    let millis = |time: Time| {
+        let value = time.as_millis();
+        assert_eq!(value.den(), 1, "{time:?} is not a whole millisecond");
+        value.num()
+    };
+    words.iter().map(|word| (word.text.as_str(), millis(word.start), millis(word.end))).collect()
+}
+
+#[test]
+fn a_run_of_untimed_words_fits_before_the_next_timed_word() {
+    // WhisperX leaves numerals untimed. `2024 2025` must share the half
+    // second between `Em` (ends 1.0) and `foi` (starts 1.5): same length, so
+    // 1.0-1.25 and 1.25-1.5. `2025` used to run from 3.5 back to 1.5.
+    let transcript = parse_transcript(
+        r#"{"segments":[{"start":0,"end":10,"words":[
+            {"word":"Em","start":0,"end":1},{"word":"2024"},{"word":"2025"},
+            {"word":"foi","start":1.5,"end":2},{"word":"bom","start":2.1,"end":10}]}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        timings(&transcript.words),
+        [
+            ("Em", 0, 1_000),
+            ("2024", 1_000, 1_250),
+            ("2025", 1_250, 1_500),
+            ("foi", 1_500, 2_000),
+            ("bom", 2_100, 10_000)
+        ]
+    );
+}
+
+#[test]
+fn a_trailing_run_of_untimed_words_ends_with_the_segment() {
+    // One second is left after `sala` for `1` and `234`: weights 1 and 3, so
+    // 3.0-3.25 and 3.25-4.0. The last word used to end before it started.
+    let transcript = parse_transcript(
+        r#"{"segments":[{"start":0,"end":4,"words":[
+            {"word":"sala","start":0,"end":3},{"word":"1"},{"word":"234"}]}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        timings(&transcript.words),
+        [("sala", 0, 3_000), ("1", 3_000, 3_250), ("234", 3_250, 4_000)]
+    );
 }

@@ -53,6 +53,9 @@ item table and the tests that cover each item.
     cut one of the two cues to 1 ms; both now keep their times and `lint`
     reports the overlap. Overlapping cues with fractional-millisecond times
     (TTML frames) no longer get an end minutes too late.
+  - Several untimed words in a row (WhisperX leaves numerals untimed) share the
+    time before the next timed word. The later ones used to start after they
+    ended, so their karaoke page was invisible.
 - **2026-12 improvement round**
   - SRT `{\an8}` becomes an ASS `\an8` override and WebVTT `line:0`, and
     comes back when converting to SRT, instead of showing as visible text.
