@@ -487,18 +487,27 @@ fn bracket_length(text: &str, open: char, close: char) -> Option<usize> {
 }
 
 /// Length of the song at the start of `text`, which begins with `♪`: up to
-/// and including the matching `♪` (or `♪♪`), or to the end of the line.
+/// and including the matching `♪` (or `♪♪`), or to the end of the line. A `♪`
+/// that starts a later line with lyrics after it opens that line's own song
+/// (`♪ um\n♪ dois`) and is not a match.
 fn song_length(text: &str) -> usize {
     let note = '♪'.len_utf8();
     let opening = text.len() - text.trim_start_matches('♪').len();
-    match text[opening..].find('♪') {
-        Some(position) => {
-            let closing = &text[opening + position..];
-            let run = closing.len() - closing.trim_start_matches('♪').len();
-            opening + position + run.min(opening).max(note)
+    let line_end = text.find('\n').unwrap_or(text.len());
+    let Some(position) = text[opening..].find('♪').map(|position| opening + position) else {
+        return line_end;
+    };
+    let closing = &text[position..];
+    let after_run = closing.trim_start_matches('♪');
+    if let Some(line_start) = text[..position].rfind('\n') {
+        let before = visible_text(&text[line_start..position]);
+        let after = visible_text(after_run.lines().next().unwrap_or_default());
+        if matches!(before.trim(), "" | "-") && !after.trim().is_empty() {
+            return line_end;
         }
-        None => text.find('\n').unwrap_or(text.len()),
     }
+    let run = closing.len() - after_run.len();
+    position + run.min(opening).max(note)
 }
 
 /// Appends only the markup of `text`.

@@ -543,3 +543,19 @@ fn merging_ass_files_tolerates_a_comment_without_a_valid_time() {
     ]);
     assert_eq!(merged, format!("{head}{comment}{event}"));
 }
+
+#[test]
+fn strip_hi_removes_lyrics_marked_only_at_the_start_of_each_line() {
+    for (input, expected) in [
+        ("♪ Linha um\n♪ Linha dois", ""),
+        ("<i>♪ Linha um</i>\n<i>♪ Linha dois</i>", ""),
+        ("- ♪ Linha um\n- ♪ Linha dois", ""),
+        ("♪ Linha um\n♪ Linha dois ♪", ""),
+        ("♪ Linha um\nLinha dois ♪", ""),
+        ("♪\nLetra\n♪", ""),
+        ("♪ Letra ♪\nFala", "Fala"),
+        ("♪ Letra\nFala", "Fala"),
+    ] {
+        assert_eq!(ops::strip_hearing_impaired_text(input), expected, "{input}");
+    }
+}
