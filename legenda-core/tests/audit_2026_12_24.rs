@@ -221,7 +221,7 @@ fn owned(expected: &[(i64, &str)]) -> Vec<(i64, String)> {
 
 #[test]
 fn srt_cues_without_a_blank_line_between_them_are_separate() {
-    // ffmpeg 8 reads the same three cues from this input. Cue 2 used to be
+    // ffmpeg 9.0 reads the same three cues from this input. Cue 2 used to be
     // shown as text of cue 1, index and timing line included.
     let input = "1\n00:00:01,000 --> 00:00:02,000\num\n\
                  2\n00:00:03,000 --> 00:00:04,000\ndois\n\n\
@@ -280,4 +280,31 @@ fn split_by_time_works_on_events_out_of_time_order() {
     };
     assert_eq!(texts(&first), ["cedo"]);
     assert_eq!(texts(&second), ["tarde", "depois"]);
+}
+
+#[test]
+fn strip_hi_keeps_dialogue_around_annotations() {
+    let strip = ops::strip_hearing_impaired_text;
+    // An unclosed bracket is text; the rest of the line used to be deleted.
+    assert_eq!(strip("Que pena :( mas ok"), "Que pena :( mas ok");
+    // An annotation over two lines used to leave `bate] Olá`.
+    assert_eq!(strip("[porta\nbate] Olá"), "Olá");
+    // Nothing visible is left: the cue must become blank so it is removed.
+    assert_eq!(strip("<i>[música]</i>"), "");
+    // The hyphen of a removed speaker goes too.
+    assert_eq!(strip("- [risos]\n- Oi"), "- Oi");
+    // Markup that spans the removed line stays balanced.
+    assert_eq!(strip("<i>[música]\nOlá</i>"), "<i>Olá</i>");
+    assert_eq!(strip("♪♪ la la ♪♪"), "");
+    assert_eq!(strip("♪ la\nla ♪\nOi"), "Oi");
+}
+
+#[test]
+fn strip_speakers_keeps_times_and_finds_labels_inside_markup() {
+    let strip = ops::strip_speaker_labels_text;
+    // `18:30` is a time. The text before it used to be deleted.
+    assert_eq!(strip("CHEGOU ÀS 18:30 EM CASA"), "CHEGOU ÀS 18:30 EM CASA");
+    assert_eq!(strip("<i>JOÃO: oi</i>"), "<i>oi</i>");
+    assert_eq!(strip("- <b>MARIA:</b> tchau"), "- tchau");
+    assert_eq!(strip("AGENTE 7: pronto"), "pronto");
 }

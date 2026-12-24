@@ -73,6 +73,11 @@ item table and the tests that cover each item.
     output, where it ended the cue and hid the rest of the text.
   - `split --at` sorts every cue into the right half when the file is not in
     time order, as many ASS files are not.
+  - `strip-hi` keeps the text after an unclosed bracket (`:(` deleted the rest
+    of the line), removes annotations that span two lines, and no longer
+    leaves empty `<i></i>` cues or lone hyphens.
+  - `strip-speakers` no longer takes `CHEGOU ÀS 18:30` for a speaker label,
+    and removes labels inside markup (`<i>JOÃO: oi</i>`).
 - **2026-12 improvement round**
   - SRT `{\an8}` becomes an ASS `\an8` override and WebVTT `line:0`, and
     comes back when converting to SRT, instead of showing as visible text.

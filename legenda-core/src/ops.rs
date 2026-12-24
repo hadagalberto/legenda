@@ -9,7 +9,7 @@ use std::fmt;
 
 use crate::error::{invalid_time, Error, Result};
 use crate::model::{Format, PlainCue, Subtitle};
-use crate::text_util::markup_length;
+use crate::text_util::{markup_length, tag_at};
 use crate::time::{Rational, Time};
 
 /// A frame rate expressed as an exact ratio of frames per second.
@@ -433,51 +433,137 @@ fn normalize_spaces(input: &str) -> String {
 }
 
 /// Removes hearing-impaired annotations: `[...]` sound descriptions,
-/// `(...)` cues and `♪...♪` song markers, including when inline.
+/// `(...)` cues and `♪...♪` song markers, including when inline or spanning
+/// lines of the cue.
+///
+/// A bracket that is never closed, as in the emoticon `:(`, is text. A `♪`
+/// without a partner marks the rest of its line as a lyric. Markup left empty
+/// and lines left with nothing but a dialogue hyphen are removed too.
 pub fn strip_hearing_impaired_text(text: &str) -> String {
-    let mut lines = Vec::new();
-    for line in text.lines() {
-        let mut cleaned = String::new();
-        let mut closing: Option<char> = None;
-        for character in line.chars() {
-            if let Some(expected) = closing {
-                if character == expected {
-                    closing = None;
-                }
-                continue;
-            }
-            match character {
-                '[' => closing = Some(']'),
-                '(' => closing = Some(')'),
-                '♪' => closing = Some('♪'),
-                other => cleaned.push(other),
-            }
+    let mut cleaned = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(character) = rest.chars().next() {
+        let annotation = match character {
+            '[' => rest.find(']').map(|end| end + 1),
+            '(' => rest.find(')').map(|end| end + 1),
+            '♪' => Some(song_length(rest)),
+            _ => None,
+        };
+        let length = annotation.unwrap_or(character.len_utf8());
+        if annotation.is_some() {
+            // Markup inside the annotation may close or open outside it.
+            push_markup(&mut cleaned, &rest[..length]);
+        } else {
+            cleaned.push(character);
         }
-        let normalized = normalize_spaces(&cleaned);
-        if !normalized.is_empty() {
-            lines.push(normalized);
+        rest = &rest[length..];
+    }
+    finish_removal(&cleaned)
+}
+
+/// Length of the song at the start of `text`, which begins with `♪`: up to
+/// and including the matching `♪` (or `♪♪`), or to the end of the line.
+fn song_length(text: &str) -> usize {
+    let note = '♪'.len_utf8();
+    let opening = text.len() - text.trim_start_matches('♪').len();
+    match text[opening..].find('♪') {
+        Some(position) => {
+            let closing = &text[opening + position..];
+            let run = closing.len() - closing.trim_start_matches('♪').len();
+            opening + position + run.min(opening).max(note)
+        }
+        None => text.find('\n').unwrap_or(text.len()),
+    }
+}
+
+/// Appends only the markup of `text`.
+fn push_markup(output: &mut String, text: &str) {
+    let mut rest = text;
+    while let Some(character) = rest.chars().next() {
+        let markup = markup_length(rest);
+        if let Some(length) = markup {
+            output.push_str(&rest[..length]);
+        }
+        rest = &rest[markup.unwrap_or(character.len_utf8())..];
+    }
+}
+
+/// Tidies text after a removal: normalises spaces, drops lines with nothing
+/// visible left (or only a dialogue hyphen) and drops tags around nothing.
+/// Tags of a dropped line move to the next one, so markup stays balanced.
+fn finish_removal(text: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut markup = String::new();
+    for line in remove_empty_tags(text).lines() {
+        let visible = visible_text(line);
+        if matches!(visible.trim(), "" | "-") {
+            push_markup(&mut markup, line);
+        } else {
+            lines.push(format!("{}{}", std::mem::take(&mut markup), normalize_spaces(line)));
         }
     }
-    lines.join("\n")
+    match lines.last_mut() {
+        Some(last) => last.push_str(&markup),
+        None => return String::new(),
+    }
+    remove_empty_tags(&lines.join("\n"))
+}
+
+/// Removes tag pairs with only whitespace between them, innermost first.
+fn remove_empty_tags(text: &str) -> String {
+    let mut output = text.to_owned();
+    let mut position = 0;
+    while let Some(offset) = output[position..].find('<') {
+        let start = position + offset;
+        position = start + 1;
+        let Some(open) = tag_at(&output[start..]).filter(|tag| !tag.closing) else { continue };
+        let inside = &output[start + open.length..];
+        let spaces = inside.len() - inside.trim_start().len();
+        let Some(close) = tag_at(&inside[spaces..]) else { continue };
+        if close.closing && close.name.eq_ignore_ascii_case(open.name) {
+            let end = start + open.length + spaces + close.length;
+            let kept = inside[..spaces].to_owned();
+            output.replace_range(start..end, &kept);
+            position = 0;
+        }
+    }
+    output
 }
 
 /// Removes leading speaker labels such as `JOÃO:`, `- MARIA:` or ``NARRADOR>``.
 /// A leading hyphen (the Netflix dual-speaker marker) is kept when a label
-/// follows it.
+/// follows it, and so is markup around the label or the line.
 pub fn strip_speaker_labels_text(text: &str) -> String {
     let mut lines = Vec::new();
     for line in text.lines() {
-        let trimmed = line.trim();
-        let (prefix, rest) = match trimmed.strip_prefix('-') {
-            Some(rest) => ("- ", rest.trim_start()),
-            None => ("", trimmed),
-        };
-        let stripped = strip_one_label(rest);
-        if !stripped.is_empty() {
-            lines.push(format!("{prefix}{stripped}"));
+        let (mut markup, mut rest) = split_leading_markup(line.trim());
+        let mut prefix = "";
+        if let Some(after_hyphen) = rest.strip_prefix('-') {
+            prefix = "- ";
+            let (inner, after_markup) = split_leading_markup(after_hyphen.trim_start());
+            if inner.is_empty() {
+                rest = after_markup;
+            } else {
+                markup.push_str(prefix);
+                markup.push_str(&inner);
+                prefix = "";
+                rest = after_markup;
+            }
         }
+        lines.push(format!("{markup}{prefix}{}", strip_one_label(rest)));
     }
-    lines.join("\n")
+    finish_removal(&lines.join("\n"))
+}
+
+/// Splits the tags at the start of a line from the text after them.
+fn split_leading_markup(line: &str) -> (String, &str) {
+    let mut rest = line;
+    while let Some(length) = markup_length(rest) {
+        rest = rest[length..].trim_start();
+    }
+    let mut markup = String::new();
+    push_markup(&mut markup, &line[..line.len() - rest.len()]);
+    (markup, rest)
 }
 
 fn strip_one_label(line: &str) -> String {
@@ -493,7 +579,10 @@ fn strip_one_label(line: &str) -> String {
         }
     }
     if let Some(position) = line.find([':', '>']) {
-        if is_speaker_name(&line[..position]) {
+        // `ÀS 18:30` is a time, not a label.
+        let is_time = line[..position].ends_with(|c: char| c.is_ascii_digit())
+            && line[position + 1..].starts_with(|c: char| c.is_ascii_digit());
+        if !is_time && is_speaker_name(&line[..position]) {
             return normalize_spaces(&line[position + 1..]);
         }
     }
