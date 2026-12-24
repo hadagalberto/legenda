@@ -6,7 +6,9 @@
 use crate::error::{parse_error, Result};
 use crate::model::ParseOptions;
 use crate::srt::skip_block;
-use crate::text_util::{clean_lines, normalize_newlines, split_blocks_with_lines};
+use crate::text_util::{
+    clean_lines, normalize_newlines, push_cue_text, split_blocks_with_lines, split_joined_cues,
+};
 use crate::time::Time;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,7 +52,7 @@ pub fn parse(input: &str) -> Result<WebVttDocument> {
 /// an error; otherwise that cue is skipped with a warning.
 pub fn parse_with(input: &str, options: ParseOptions) -> Result<WebVttDocument> {
     let normalised = normalize_newlines(input);
-    let mut lines = normalised.lines();
+    let mut lines = normalised.lines().peekable();
 
     let first = lines.next().ok_or_else(|| parse_error("WebVTT", "empty document"))?;
     let first = first.trim_end();
@@ -61,7 +63,9 @@ pub fn parse_with(input: &str, options: ParseOptions) -> Result<WebVttDocument> 
     let mut header = vec![first.to_owned()];
     // Lines consumed so far, to report document line numbers in warnings.
     let mut consumed = 1;
-    for line in lines.by_ref() {
+    // A timing line ends the header even without a blank line before it
+    // (WebVTT parser algorithm, "collect a WebVTT block" with *in header*).
+    while let Some(line) = lines.next_if(|line| !is_timing_line(line)) {
         consumed += 1;
         if line.trim().is_empty() {
             break;
@@ -73,9 +77,9 @@ pub fn parse_with(input: &str, options: ParseOptions) -> Result<WebVttDocument> 
     let mut blocks = Vec::new();
     let mut first_error = None;
     let mut timed_blocks = 0;
-    for (block_number, (line_number, block)) in
-        split_blocks_with_lines(&remaining).into_iter().enumerate()
-    {
+    // A second timing line in a block starts a new cue (same algorithm).
+    let joined = split_joined_cues(split_blocks_with_lines(&remaining), is_timing_line, false);
+    for (block_number, (line_number, block)) in joined.into_iter().enumerate() {
         let cleaned = clean_lines(&block);
         match parse_block(&cleaned) {
             Ok(parsed) => {
@@ -100,6 +104,11 @@ pub fn parse_with(input: &str, options: ParseOptions) -> Result<WebVttDocument> 
     }
 
     Ok(WebVttDocument { header, blocks })
+}
+
+/// Whether `line` is a complete, valid cue timing line.
+fn is_timing_line(line: &str) -> bool {
+    line.contains("-->") && matches!(parse_block(&[line.to_owned()]), Ok(VttBlock::Cue(_)))
 }
 
 fn parse_block(lines: &[String]) -> Result<VttBlock> {
@@ -247,7 +256,9 @@ pub fn from_plain_text(text: &str) -> String {
         let character = rest.as_bytes()[position];
         let after = &rest[position + 1..];
         if character == b'<' {
-            if let Some(close) = after.find('>') {
+            // `a < b > c` is literal text: no tag starts with a space.
+            if let Some(close) = after.find('>').filter(|_| !after.starts_with(char::is_whitespace))
+            {
                 let tag = after[..close].trim().to_ascii_lowercase();
                 let name = tag.split_whitespace().next().unwrap_or_default();
                 match name {
@@ -436,12 +447,7 @@ pub fn write(document: &WebVttDocument) -> String {
                     output.push_str(&cue.settings);
                 }
                 output.push('\n');
-                // An empty cue is only its timing line; an empty payload
-                // line would add a second blank line.
-                if !cue.text.is_empty() {
-                    output.push_str(&cue.text);
-                    output.push('\n');
-                }
+                push_cue_text(&mut output, &cue.text);
             }
             VttBlock::Raw(raw) => {
                 output.push_str(raw);

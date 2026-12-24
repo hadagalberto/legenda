@@ -30,6 +30,11 @@ item table and the tests that cover each item.
 - An ffmpeg oracle test compares every SRT, WebVTT and ASS text fixture
   with ffmpeg's own conversion. The libass frame checks now cover the
   `clean` and `bounce` karaoke presets too.
+- `merge` keeps the structure of the files it joins. ASS styles, overrides,
+  comments and embedded fonts, and WebVTT settings, `STYLE`, `REGION` and
+  `NOTE` blocks used to be dropped for plain text in a default style. A style
+  whose name clashes with a different one is renamed with its uses
+  (`Default 2`), and files with different `PlayRes` values raise a warning.
 
 ### Changed
 
@@ -47,6 +52,59 @@ item table and the tests that cover each item.
 
 ### Fixed
 
+- **2026-12-24 audit** (see `docs/AUDIT-2026-12-24.md`)
+  - `reflow` no longer shifts every later cue when two cues start together
+    (dialogue plus an on-screen sign). Each such pair added 85 ms of drift and
+    cut one of the two cues to 1 ms; both now keep their times and `lint`
+    reports the overlap. Overlapping cues with fractional-millisecond times
+    (TTML frames) no longer get an end minutes too late.
+  - Several untimed words in a row (WhisperX leaves numerals untimed) share the
+    time before the next timed word. The later ones used to start after they
+    ended, so their karaoke page was invisible.
+  - whisper.cpp transcripts: word pieces are joined into words (`in` + `acred`
+    + `itável` + `!` was four separate karaoke words) and the `[_TT_n]`
+    timestamp tokens are no longer shown as text.
+  - TTML output is well-formed XML for an unclosed `<i>` (every ASS line with
+    `{\i1}` and no `{\i0}`), a stray or overlapping closing tag and control
+    characters; readers rejected the whole file. Text between a literal `<`
+    and a later `>` is no longer dropped.
+  - `a < b e c > d` keeps its text when written as WebVTT.
+  - SBV and LRC output keep the text after a literal `<` or `{` (`a < b` was
+    cut to `a`), and `lint` and `reflow` count it. Only known subtitle tags
+    are removed, so `<p>` or `<strike>` in an SRT file now stays as text in
+    SBV, LRC and TTML, as it already did in WebVTT and ASS.
+  - A missing blank line between two SRT or WebVTT cues no longer turns the
+    second cue, timing line included, into text of the first; a WebVTT cue
+    right after the `WEBVTT` line is no longer dropped.
+  - A blank line inside a cue (ASS `\N\N`) is left out of SRT and WebVTT
+    output, where it ended the cue and hid the rest of the text.
+  - `split --at` sorts every cue into the right half when the file is not in
+    time order, as many ASS files are not.
+  - `strip-hi` keeps the text after an unclosed bracket (`:(` deleted the rest
+    of the line), removes annotations that span two lines, and no longer
+    leaves empty `<i></i>` cues or lone hyphens.
+  - `strip-speakers` no longer takes `CHEGOU ÀS 18:30` for a speaker label,
+    and removes labels inside markup (`<i>JOÃO: oi</i>`).
+  - `lint` compares each cue with everything still on screen, in time order:
+    it missed overlaps with a long earlier cue, reported false ones in files
+    out of time order, and overstated the length of a contained overlap. The
+    message is now "cue overlaps an earlier cue"; the rule name is unchanged.
+  - Karaoke pages from overlapping transcript segments no longer cover each
+    other: a page ends when the next one starts.
+  - TTML in the namespaces of the older drafts (`.dfxp`) is read instead of
+    giving zero cues with a successful exit, and an unknown namespace is an
+    error. Ticks default to frames when only `ttp:frameRate` is given.
+  - The frame rate name `ntsc` means 29.97 fps, as in ffmpeg; it meant 23.976.
+    Use `ntsc-film` for that.
+  - `karaoke` reads transcripts saved with a BOM or as UTF-16 (Windows
+    PowerShell redirection) and accepts `-` for its input; with `-o -` its
+    summary no longer ends up inside the ASS output.
+  - A number at the end of a WhisperX segment (`em 2024.`), which has no timing
+    and starts where the segment ends, gets time on screen instead of none.
+  - `karaoke --font` rejects a name with a comma, which shifted every later
+    field of the ASS style.
+  - `strip-hi` pairs each bracket with its own partner, so `:( mas ok (risos)`
+    keeps `mas ok` and nested annotations are removed whole.
 - **2026-12 improvement round**
   - SRT `{\an8}` becomes an ASS `\an8` override and WebVTT `line:0`, and
     comes back when converting to SRT, instead of showing as visible text.

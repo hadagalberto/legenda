@@ -402,12 +402,17 @@ fn flush_line<'a>(
 /// `threshold`. Word-level highlight timing is untouched: only the Dialogue
 /// lifetime grows, so the earlier caption stays visible through a short pause
 /// instead of blinking off for a frame or two.
+///
+/// A page that is still open when the next one starts (overlapping ASR
+/// segments) ends there instead: every page is drawn at the same position, so
+/// the two texts would cover each other.
 fn close_page_gaps(layouts: &mut [LayoutPage<'_>], threshold: Time) {
     let limit = threshold.as_rational();
     for index in 0..layouts.len().saturating_sub(1) {
         let next_start = layouts[index + 1].start;
         let gap = next_start.as_rational() - layouts[index].end.as_rational();
-        if gap > Rational::ZERO && gap < limit {
+        let overlaps = gap < Rational::ZERO && next_start > layouts[index].start;
+        if overlaps || (gap > Rational::ZERO && gap < limit) {
             layouts[index].end = next_start;
         }
     }
@@ -415,6 +420,10 @@ fn close_page_gaps(layouts: &mut [LayoutPage<'_>], threshold: Time) {
 
 /// Builds an ASS document from a word stream using `options`.
 pub fn render(words: &[Word], options: &KaraokeOptions) -> Result<AssDocument> {
+    if options.font.contains([',', '\n', '\r']) {
+        // A style line separates its fields with commas and has no escape.
+        return Err(parse_error("karaoke", "a font name cannot contain a comma or a line break"));
+    }
     let style = preset_style(options.preset);
     let pages = group_pages(words, &options.page);
     let mut layouts = layout_pages(&pages, options, &style);

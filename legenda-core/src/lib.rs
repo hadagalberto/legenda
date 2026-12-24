@@ -23,6 +23,7 @@ pub mod transcript;
 pub mod vtt;
 pub mod warnings;
 
+mod merge;
 mod text_util;
 
 pub use burn::{BurnOptions, LibassFilters, SubtitlesFilter};

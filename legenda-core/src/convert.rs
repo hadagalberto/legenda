@@ -185,6 +185,9 @@ pub fn plain_to_ass_text(text: &str) -> String {
 /// Translates one neutral tag (the text between `<` and `>`). Returns `None`
 /// for text that is not neutral markup, which the caller keeps literally.
 fn translate_neutral_tag(tag: &str) -> Option<String> {
+    if tag.starts_with(char::is_whitespace) {
+        return None;
+    }
     let lowered = tag.trim().to_ascii_lowercase();
     let translated = match lowered.as_str() {
         "i" => "{\\i1}".to_owned(),

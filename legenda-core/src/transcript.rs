@@ -111,7 +111,7 @@ fn parse_whisperx(value: &Value) -> Result<Vec<Segment>> {
         .as_array()
         .ok_or_else(|| parse_error("transcript", "WhisperX JSON has no segments array"))?;
     let mut result = Vec::with_capacity(segments.len());
-    for segment in segments {
+    for (index, segment) in segments.iter().enumerate() {
         let raw_words = segment
             .get("words")
             .and_then(Value::as_array)
@@ -134,7 +134,9 @@ fn parse_whisperx(value: &Value) -> Result<Vec<Segment>> {
         if raw.is_empty() {
             continue;
         }
-        let (start, end) = segment_bounds(segment, &raw)?;
+        let (start, segment_end) = segment_bounds(segment, &raw)?;
+        let next = segments[index + 1..].iter().find_map(|next| seconds_value(next.get("start")));
+        let end = room_for_trailing_words(&raw, start, segment_end, next);
         let words = interpolate_word_timings(&raw, start, end)?;
         result.push(Segment {
             start,
@@ -160,28 +162,7 @@ fn parse_whisper_cpp(value: &Value) -> Result<Vec<Segment>> {
         let end = offset_value(offsets, "to", "end");
         let raw: Vec<RawWord> = if let Some(tokens) = entry.get("tokens").and_then(Value::as_array)
         {
-            tokens
-                .iter()
-                .filter_map(|token| {
-                    let text = clean_word(token.get("text").and_then(Value::as_str));
-                    // The full JSON also contains control tokens such as
-                    // `<|endoftext|>` and `<|startoftranscript|>`; they carry
-                    // no timings and are not words a viewer should see.
-                    if text.is_empty() || is_special_token(&text) {
-                        return None;
-                    }
-                    let token_offsets = token.get("offsets");
-                    Some(RawWord {
-                        text,
-                        start: offset_value(token_offsets, "from", "start"),
-                        end: offset_value(token_offsets, "to", "end"),
-                        score: token
-                            .get("p")
-                            .and_then(Value::as_f64)
-                            .filter(|probability| probability.is_finite()),
-                    })
-                })
-                .collect()
+            words_from_tokens(tokens)
         } else {
             entry
                 .get("text")
@@ -219,6 +200,83 @@ fn parse_whisper_cpp(value: &Value) -> Result<Vec<Segment>> {
         return Err(parse_error("transcript", "whisper.cpp JSON has no words"));
     }
     Ok(result)
+}
+
+/// Joins whisper.cpp tokens into words.
+///
+/// A token is a piece of a word: the first piece of a word starts with a
+/// space (`" in"`, `"acred"`, `"itável"`) and punctuation is a token of its
+/// own. A piece without the space continues the previous word, except between
+/// two characters of a script written without spaces (Chinese, Japanese,
+/// Thai), where the tokens stay separate so a page can break between them.
+/// A segment in which no token has a leading space carries no word
+/// boundaries at all, so its tokens are taken as whole words.
+fn words_from_tokens(tokens: &[Value]) -> Vec<RawWord> {
+    let pieces: Vec<(&str, &Value)> = tokens
+        .iter()
+        .filter_map(|token| Some((token.get("text").and_then(Value::as_str)?, token)))
+        // The full JSON also contains control tokens such as `[_BEG_]` and
+        // `<|endoftext|>`; they are not words a viewer should see.
+        .filter(|(text, _)| !text.is_empty() && !is_special_token(text.trim()))
+        .collect();
+    let has_boundaries = pieces.iter().any(|(text, _)| text.starts_with(char::is_whitespace));
+    let mut words: Vec<RawWord> = Vec::new();
+    // Whether the next piece may continue the last word.
+    let mut open = false;
+    for (text, token) in pieces {
+        let offsets = token.get("offsets");
+        let end = offset_value(offsets, "to", "end");
+        let score =
+            token.get("p").and_then(Value::as_f64).filter(|probability| probability.is_finite());
+        let cleaned = clean_word(Some(text));
+        let continues = open && has_boundaries && !text.starts_with(char::is_whitespace);
+        open = !text.ends_with(char::is_whitespace);
+        if cleaned.is_empty() {
+            continue;
+        }
+        if let Some(last) = words.last_mut().filter(|last| {
+            continues
+                && !(last.text.chars().next_back().is_some_and(|character| {
+                    is_unspaced_script(character) || is_wide_punctuation(character)
+                }) && cleaned.chars().next().is_some_and(is_unspaced_script))
+        }) {
+            last.text.push_str(&cleaned);
+            last.end = end.or(last.end);
+            // A word is only as certain as its least certain piece.
+            last.score = match (last.score, score) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            continue;
+        }
+        words.push(RawWord {
+            text: cleaned,
+            start: offset_value(offsets, "from", "start"),
+            end,
+            score,
+        });
+    }
+    words
+}
+
+/// Letters of scripts that put no space between words: Thai, Lao, Myanmar,
+/// Khmer, kana and Han. Their punctuation is not included.
+fn is_unspaced_script(character: char) -> bool {
+    matches!(character,
+        '\u{0e00}'..='\u{0eff}'
+            | '\u{1000}'..='\u{109f}'
+            | '\u{1780}'..='\u{17ff}'
+            | '\u{3005}'..='\u{3007}'
+            | '\u{3041}'..='\u{30ff}'
+            | '\u{3400}'..='\u{4dbf}'
+            | '\u{4e00}'..='\u{9fff}'
+            | '\u{f900}'..='\u{faff}'
+            | '\u{20000}'..='\u{3ffff}')
+}
+
+/// CJK and full-width punctuation such as `、` and `！`.
+fn is_wide_punctuation(character: char) -> bool {
+    matches!(character, '\u{3001}'..='\u{303f}' | '\u{ff01}'..='\u{ff0f}' | '\u{ff1a}'..='\u{ff1f}')
 }
 
 fn parse_openai(value: &Value) -> Result<Vec<Segment>> {
@@ -309,6 +367,36 @@ fn parse_openai(value: &Value) -> Result<Vec<Segment>> {
     Ok(segments)
 }
 
+/// The end of a WhisperX segment, moved later when it ends with words that
+/// have no timing and no time left.
+///
+/// WhisperX takes a segment's end from its last aligned character and cannot
+/// align digits, so in `... em 2024.` the segment stops where the number
+/// starts. The number then gets time at the segment's own speaking rate, up
+/// to the next segment.
+fn room_for_trailing_words(
+    raw: &[RawWord],
+    start: Time,
+    end: Time,
+    next_start: Option<Time>,
+) -> Time {
+    let timed = raw.iter().rposition(|word| word.end.is_some()).map_or(0, |index| index + 1);
+    let Some(last_end) = timed.checked_sub(1).and_then(|index| raw[index].end) else {
+        return end;
+    };
+    if timed == raw.len() || last_end < end || last_end <= start {
+        return end;
+    }
+    let characters = |words: &[RawWord]| {
+        let count: usize = words.iter().map(|word| word.text.chars().count()).sum();
+        Rational::from_int(i64::try_from(count.max(1)).unwrap_or(i64::MAX))
+    };
+    let rate = (last_end.as_rational() - start.as_rational()) / characters(&raw[..timed]);
+    let wanted = last_end.as_rational() + characters(&raw[timed..]) * rate;
+    let limit = next_start.map_or(wanted, |next| next.as_rational().min(wanted));
+    Time::from_rational_seconds(limit.max(end.as_rational()))
+}
+
 fn segment_bounds(segment: &Value, raw: &[RawWord]) -> Result<(Time, Time)> {
     let fallback_start = raw.iter().find_map(|word| word.start);
     let fallback_end = raw.iter().rev().find_map(|word| word.end);
@@ -325,8 +413,11 @@ fn segment_bounds(segment: &Value, raw: &[RawWord]) -> Result<(Time, Time)> {
 ///
 /// Words with a known start or end keep it exactly. An unknown start is set to
 /// the previous word's end (or the segment start); an unknown end is the
-/// start plus a length proportional to the word's character count, capped at
-/// the next known start and at the segment end for the last word.
+/// start plus a length proportional to the word's character count. A run of
+/// words without an end shares the time up to the next known time (or the
+/// segment end) in the same proportion when it would not fit, so words never
+/// overlap or end before they start. WhisperX leaves numbers such as `2024`
+/// untimed, so runs of several such words are common.
 fn interpolate_word_timings(
     raw: &[RawWord],
     segment_start: Time,
@@ -352,9 +443,36 @@ fn interpolate_word_timings(
 
     let mut words = Vec::with_capacity(raw.len());
     let mut previous_end = start;
+    // The run of words without a known end being filled: where it stops and
+    // the duration per unit of weight inside it.
+    let mut run_end = 0;
+    let mut run_rate = rate;
     for (index, source) in raw.iter().enumerate() {
-        let duration = weights[index] * rate;
         let word_start = source.start.map(Time::as_rational).unwrap_or(previous_end);
+        if index >= run_end {
+            run_end = index + 1;
+            run_rate = rate;
+            if source.end.is_none() {
+                while raw.get(run_end).is_some_and(|word| word.start.is_none()) {
+                    run_end += 1;
+                    if raw[run_end - 1].end.is_some() {
+                        break;
+                    }
+                }
+                let known_end = raw[run_end - 1].end;
+                let next_start = raw.get(run_end).and_then(|word| word.start);
+                let limit = known_end.or(next_start).map(Time::as_rational).unwrap_or(end);
+                let weight = weights[index..run_end]
+                    .iter()
+                    .copied()
+                    .fold(Rational::ZERO, |sum, weight| sum + weight);
+                let available = (limit - word_start).max(Rational::ZERO);
+                if weight * rate > available {
+                    run_rate = available / weight;
+                }
+            }
+        }
+        let duration = weights[index] * run_rate;
         let mut word_end = source.end.map(Time::as_rational).unwrap_or(word_start + duration);
         if word_end <= word_start {
             word_end = word_start + duration;
@@ -363,11 +481,11 @@ fn interpolate_word_timings(
             raw.get(index + 1).and_then(|word| word.start).map(Time::as_rational)
         {
             if word_end > next_start {
-                word_end = next_start;
+                word_end = next_start.max(word_start);
             }
         }
         if index + 1 == raw.len() && word_end > end {
-            word_end = end;
+            word_end = end.max(word_start);
         }
         words.push(Word {
             text: source.text.clone(),
@@ -485,11 +603,12 @@ fn offset_value(offsets: Option<&Value>, name: &str, legacy: &str) -> Option<Tim
     millis_value(offsets.get(name)).or_else(|| millis_value(offsets.get(legacy)))
 }
 
-/// True for whisper.cpp control tokens (`<|endoftext|>` and friends), which
-/// are never spoken words.
+/// True for whisper.cpp control tokens, which are never spoken words:
+/// `<|endoftext|>` and friends, and the names whisper.cpp gives its own
+/// (`[_BEG_]`, `[_TT_100]`, `[_LANG_pt]`, `[_extra_token_50257]`).
 fn is_special_token(text: &str) -> bool {
     (text.starts_with("<|") && text.ends_with("|>"))
-        || (text.starts_with("[_") && text.ends_with("_]"))
+        || (text.starts_with("[_") && text.ends_with(']'))
 }
 
 /// Reads a time in milliseconds (whisper.cpp) from JSON.

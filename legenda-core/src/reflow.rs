@@ -20,6 +20,7 @@ use crate::error::{Error, Result};
 use crate::lint::LintConfig;
 use crate::model::PlainCue;
 use crate::ops::{visible_char_count, FrameRate};
+use crate::text_util::markup_length;
 use crate::time::{Rational, Time};
 
 /// A reflow preset.
@@ -144,34 +145,23 @@ fn tokenize(text: &str) -> Vec<WordPiece> {
     let mut after_word = false;
     let mut current = String::new();
 
-    let characters: Vec<char> = text.chars().collect();
-    let mut index = 0;
-    while index < characters.len() {
-        let character = characters[index];
-        let tag_end = match character {
-            '<' => Some('>'),
-            '{' => Some('}'),
-            _ => None,
-        };
-        if let Some(closing) = tag_end {
+    let mut rest = text;
+    while let Some(character) = rest.chars().next() {
+        if let Some(length) = markup_length(rest) {
             if flush_word(&mut pieces, &mut pending, &mut current) {
                 after_word = true;
             }
-            if let Some(end) =
-                (index + 1..characters.len()).find(|&position| characters[position] == closing)
-            {
-                let tag: String = characters[index..=end].iter().collect();
-                if after_word && pending.is_empty() {
-                    if let Some(last) = pieces.last_mut() {
-                        last.after.push_str(&tag);
-                    }
-                    after_word = false;
-                } else {
-                    pending.push_str(&tag);
+            let tag = &rest[..length];
+            if after_word && pending.is_empty() {
+                if let Some(last) = pieces.last_mut() {
+                    last.after.push_str(tag);
                 }
-                index = end + 1;
-                continue;
+                after_word = false;
+            } else {
+                pending.push_str(tag);
             }
+            rest = &rest[length..];
+            continue;
         }
         if character.is_whitespace() {
             if flush_word(&mut pieces, &mut pending, &mut current) {
@@ -180,7 +170,7 @@ fn tokenize(text: &str) -> Vec<WordPiece> {
         } else {
             current.push(character);
         }
-        index += 1;
+        rest = &rest[character.len_utf8()..];
     }
     flush_word(&mut pieces, &mut pending, &mut current);
     if !pending.is_empty() {
@@ -546,7 +536,12 @@ fn regroup_texts(
 
 /// Sorts cues chronologically and restores the minimum gap by pulling the
 /// earlier cue's end back. Unlike `ops::sort_and_fix_gaps` this never moves a
-/// later cue's start, which is the core of the CPS-desync finding.
+/// cue's start, which is the core of the CPS-desync finding.
+///
+/// A cue that would be left with less than one minimum gap on screen (two
+/// cues that start together, or nearly so) keeps its end: shortening it would
+/// hide its text and moving the later cue would desynchronise it. `lint`
+/// reports the overlap instead.
 fn sort_and_fix_gaps_in_place(cues: &mut [PlainCue], min_gap: Time) -> Result<()> {
     cues.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| a.end.cmp(&b.end)));
     let gap = min_gap.as_rational();
@@ -557,23 +552,9 @@ fn sort_and_fix_gaps_in_place(cues: &mut [PlainCue], min_gap: Time) -> Result<()
     }
     for index in 0..cues.len().saturating_sub(1) {
         let latest_end = cues[index + 1].start.as_rational().checked_sub(gap)?;
-        if cues[index].end.as_rational() > latest_end {
+        let room = latest_end.checked_sub(cues[index].start.as_rational())?;
+        if cues[index].end.as_rational() > latest_end && room > Rational::ZERO && room >= gap {
             cues[index].end = Time::from_rational_seconds(latest_end);
-        }
-        if cues[index].end <= cues[index].start {
-            cues[index].end = Time::from_millis(cues[index].start.as_millis().num() + 1);
-        }
-        // If the previous cue had no room to shrink, nudge the following cues
-        // by the few milliseconds still needed. This is a gap repair, never a
-        // CPS-driven shift of seconds.
-        let required_start = time_add(cues[index].end, gap)?;
-        if cues[index + 1].start < required_start {
-            let shift =
-                required_start.as_rational().checked_sub(cues[index + 1].start.as_rational())?;
-            for following in cues.iter_mut().skip(index + 1) {
-                following.start = time_add(following.start, shift)?;
-                following.end = time_add(following.end, shift)?;
-            }
         }
     }
     Ok(())
