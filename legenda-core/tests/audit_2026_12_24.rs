@@ -4,6 +4,7 @@
 //! specification or ffmpeg's behaviour, never copied from the library.
 
 use legenda_core::delivery::DeliveryFormat;
+use legenda_core::ops;
 use legenda_core::reflow::{reflow, ReflowOptions};
 use legenda_core::transcript::{parse_transcript, Word};
 use legenda_core::{Format, FrameRate, PlainCue, Rational, ReflowPreset, Subtitle, Time};
@@ -185,4 +186,24 @@ fn a_comparison_is_not_markup_in_any_format() {
         let read = Subtitle::decode(&written.encode().unwrap(), format).unwrap();
         assert_eq!(read.plain_cues().unwrap()[0].text, text, "{}", format.name());
     }
+}
+
+#[test]
+fn formats_without_markup_keep_literal_brackets() {
+    let cues = [cue(1_000, 2_000, "<i>se</i> a < b então {x} fim")];
+    assert_eq!(
+        DeliveryFormat::Sbv.write(&cues, ""),
+        "0:00:01.000,0:00:02.000\nse a < b então {x} fim\n"
+    );
+    assert_eq!(
+        DeliveryFormat::Lrc.write(&cues, ""),
+        "[00:01.00]se a < b então {x} fim\n[00:02.00]\n"
+    );
+}
+
+#[test]
+fn reading_speed_counts_the_text_after_a_literal_bracket() {
+    // `5 < 6` is five characters; markup is none.
+    assert_eq!(ops::visible_char_count("5 < 6"), 5);
+    assert_eq!(ops::visible_char_count("{\\an8}<font color=\"#FFF\">5</font> <b>< 6</b>"), 5);
 }

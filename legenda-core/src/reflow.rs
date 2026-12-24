@@ -20,6 +20,7 @@ use crate::error::{Error, Result};
 use crate::lint::LintConfig;
 use crate::model::PlainCue;
 use crate::ops::{visible_char_count, FrameRate};
+use crate::text_util::markup_length;
 use crate::time::{Rational, Time};
 
 /// A reflow preset.
@@ -144,34 +145,23 @@ fn tokenize(text: &str) -> Vec<WordPiece> {
     let mut after_word = false;
     let mut current = String::new();
 
-    let characters: Vec<char> = text.chars().collect();
-    let mut index = 0;
-    while index < characters.len() {
-        let character = characters[index];
-        let tag_end = match character {
-            '<' => Some('>'),
-            '{' => Some('}'),
-            _ => None,
-        };
-        if let Some(closing) = tag_end {
+    let mut rest = text;
+    while let Some(character) = rest.chars().next() {
+        if let Some(length) = markup_length(rest) {
             if flush_word(&mut pieces, &mut pending, &mut current) {
                 after_word = true;
             }
-            if let Some(end) =
-                (index + 1..characters.len()).find(|&position| characters[position] == closing)
-            {
-                let tag: String = characters[index..=end].iter().collect();
-                if after_word && pending.is_empty() {
-                    if let Some(last) = pieces.last_mut() {
-                        last.after.push_str(&tag);
-                    }
-                    after_word = false;
-                } else {
-                    pending.push_str(&tag);
+            let tag = &rest[..length];
+            if after_word && pending.is_empty() {
+                if let Some(last) = pieces.last_mut() {
+                    last.after.push_str(tag);
                 }
-                index = end + 1;
-                continue;
+                after_word = false;
+            } else {
+                pending.push_str(tag);
             }
+            rest = &rest[length..];
+            continue;
         }
         if character.is_whitespace() {
             if flush_word(&mut pieces, &mut pending, &mut current) {
@@ -180,7 +170,7 @@ fn tokenize(text: &str) -> Vec<WordPiece> {
         } else {
             current.push(character);
         }
-        index += 1;
+        rest = &rest[character.len_utf8()..];
     }
     flush_word(&mut pieces, &mut pending, &mut current);
     if !pending.is_empty() {
