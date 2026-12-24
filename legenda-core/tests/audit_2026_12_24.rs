@@ -518,3 +518,16 @@ fn a_font_name_that_would_break_the_style_line_is_rejected() {
         Word { text: "oi".into(), start: Time::ZERO, end: Time::from_millis(1), score: None };
     assert!(karaoke::render(&[word], &options).is_err());
 }
+
+#[test]
+fn strip_hi_pairs_each_bracket_with_its_own_partner() {
+    // The bracket of `:(` used to pair with the end of `(risos)`, and a nested
+    // annotation ended at the inner bracket.
+    for (input, expected) in [
+        ("Que pena :( mas ok (risos)", "Que pena :( mas ok"),
+        ("(ri (alto) sem parar) Oi", "Oi"),
+        ("[porta [range] bate] Oi", "Oi"),
+    ] {
+        assert_eq!(ops::strip_hearing_impaired_text(input), expected);
+    }
+}

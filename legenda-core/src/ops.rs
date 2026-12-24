@@ -447,8 +447,8 @@ pub fn strip_hearing_impaired_text(text: &str) -> String {
     let mut rest = text;
     while let Some(character) = rest.chars().next() {
         let annotation = match character {
-            '[' => rest.find(']').map(|end| end + 1),
-            '(' => rest.find(')').map(|end| end + 1),
+            '[' => bracket_length(rest, '[', ']'),
+            '(' => bracket_length(rest, '(', ')'),
             '♪' => Some(song_length(rest)),
             _ => None,
         };
@@ -467,6 +467,23 @@ pub fn strip_hearing_impaired_text(text: &str) -> String {
         return lines.collect::<Vec<_>>().join("\n");
     }
     finish_removal(&cleaned)
+}
+
+/// Length of the bracketed text at the start of `text`, nested brackets
+/// included, or `None` when its first bracket is never closed.
+fn bracket_length(text: &str, open: char, close: char) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (index, character) in text.char_indices() {
+        if character == open {
+            depth += 1;
+        } else if character == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(index + close.len_utf8());
+            }
+        }
+    }
+    None
 }
 
 /// Length of the song at the start of `text`, which begins with `♪`: up to

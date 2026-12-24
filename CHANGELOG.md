@@ -100,6 +100,8 @@ item table and the tests that cover each item.
     and starts where the segment ends, gets time on screen instead of none.
   - `karaoke --font` rejects a name with a comma, which shifted every later
     field of the ASS style.
+  - `strip-hi` pairs each bracket with its own partner, so `:( mas ok (risos)`
+    keeps `mas ok` and nested annotations are removed whole.
 - **2026-12 improvement round**
   - SRT `{\an8}` becomes an ASS `\an8` override and WebVTT `line:0`, and
     comes back when converting to SRT, instead of showing as visible text.
