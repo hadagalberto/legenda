@@ -30,6 +30,11 @@ item table and the tests that cover each item.
 - An ffmpeg oracle test compares every SRT, WebVTT and ASS text fixture
   with ffmpeg's own conversion. The libass frame checks now cover the
   `clean` and `bounce` karaoke presets too.
+- `merge` keeps the structure of the files it joins. ASS styles, overrides,
+  comments and embedded fonts, and WebVTT settings, `STYLE`, `REGION` and
+  `NOTE` blocks used to be dropped for plain text in a default style. A style
+  whose name clashes with a different one is renamed with its uses
+  (`Default (2)`), and files with different `PlayRes` values raise a warning.
 
 ### Changed
 

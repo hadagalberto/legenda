@@ -358,17 +358,17 @@ pub fn sort_and_fix_gaps(cues: &mut [PlainCue], min_gap: Time) -> Result<()> {
     Ok(())
 }
 
-/// Concatenates subtitle documents in chronological order. The result uses
-/// the format of the first input and is re-indexed by the writer.
+/// Joins subtitle documents in chronological order, in the format of the
+/// first one.
+///
+/// Format-specific structure is kept. The first document sets the header and
+/// script settings; ASS styles, embedded fonts and images, and WebVTT `STYLE`,
+/// `REGION` and `NOTE` blocks of the others are added to it. An ASS style
+/// whose name is taken by a different style is renamed (`Default (2)`) along
+/// with its uses. SRT cues are renumbered and a repeated WebVTT cue
+/// identifier is dropped. Documents in another format are converted first.
 pub fn merge(documents: &[Subtitle]) -> Result<Subtitle> {
-    let first = documents.first().ok_or(Error::EmptyMerge)?;
-    let format = first.format();
-    let mut cues = Vec::new();
-    for document in documents {
-        cues.extend(document.plain_cues()?);
-    }
-    cues.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| a.end.cmp(&b.end)));
-    Subtitle::from_plain(format, &cues)
+    crate::merge::merge(documents)
 }
 
 /// Splits a document into cues starting strictly before `at` and the rest.

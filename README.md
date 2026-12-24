@@ -99,7 +99,7 @@ with these instructions when libass is missing.
 | `sync IN OUT --from-a … --to-a … --from-b … --to-b …` | Two-point affine resync. |
 | `sync IN OUT --reference REF.srt` / `--audio VIDEO` | Automatic resync to a timed subtitle or to the speech in a video (ffmpeg `silencedetect`): offset within ±60 s and a 1, 25/23.976, 23.976/25, 25/24 or 24/25 ratio. Refuses a low score unless `--force`. |
 | `clamp IN OUT --start … --end …` | Keep only cues overlapping a range. |
-| `merge A B -o OUT` / `split IN A B --at …` | Concatenate chronologically / split. |
+| `merge A B -o OUT` / `split IN A B --at …` | Join chronologically / split. Both keep ASS styles and WebVTT settings and `STYLE`/`REGION` blocks; `merge` renames a style whose name is already used by a different one. |
 | `strip-hi`, `strip-speakers`, `clean` | Remove `[música]`, `(risos)`, `♪…♪` and/or `JOÃO:` labels. |
 | `lint IN --json [--preset …] [--fps …]` | Report violations; exit 1 when dirty, 2 on error. |
 | `reflow IN OUT --preset netflix-ptbr\|shorts` | Linguistic line breaks, CPS and duration fixes. |

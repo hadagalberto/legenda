@@ -397,3 +397,93 @@ fn ntsc_is_the_video_rate() {
     assert_eq!(FrameRate::parse("ntsc").unwrap(), FrameRate::FPS_29_97);
     assert_eq!(FrameRate::parse("ntsc-film").unwrap(), FrameRate::FPS_23_976);
 }
+
+const ASS_HEAD: &str = "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n\n\
+    [V4+ Styles]\nFormat: Name, Fontname, Fontsize\n";
+const ASS_EVENTS: &str =
+    "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+
+fn merge_text(inputs: &[(&str, Format)]) -> String {
+    let documents: Vec<Subtitle> = inputs
+        .iter()
+        .map(|(input, format)| Subtitle::decode(input.as_bytes(), *format).unwrap())
+        .collect();
+    String::from_utf8(ops::merge(&documents).unwrap().encode().unwrap()).unwrap()
+}
+
+#[test]
+fn merging_ass_files_keeps_styles_and_renames_clashing_ones() {
+    let first = format!(
+        "{ASS_HEAD}Style: Default,Arial,20\nStyle: Placa,Impact,30\n{ASS_EVENTS}\
+         Dialogue: 0,0:00:05.00,0:00:06.00,Placa,,0,0,0,,{{\\\\pos(10,20)}}SAIDA\n\
+         Dialogue: 0,0:00:01.00,0:00:02.00,Default,Ana,0,0,0,,um\n"
+    )
+    .replace("\\\\", "\\");
+    // `Default` differs, `Placa` is the same, `Canto` is new. The field order
+    // of the styles differs too.
+    let second = "[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\n\
+         Format: Name, Fontsize, Fontname\nStyle: Default,40,Verdana\n\
+         Style: Placa,30,Impact\nStyle: Canto,18,Georgia\n"
+        .to_owned()
+        + ASS_EVENTS
+        + "Comment: 0,0:00:03.00,0:00:03.00,Default,,0,0,0,,nota\n\
+           Dialogue: 0,0:00:03.00,0:00:04.00,Canto,,0,0,0,,la{\\rDefault}la\n\
+           Dialogue: 0,0:00:07.00,0:00:08.00,Default,,0,0,0,,fim\n";
+    let expected = format!(
+        "{ASS_HEAD}Style: Default,Arial,20\nStyle: Placa,Impact,30\n\
+         Style: Default (2),Verdana,40\nStyle: Canto,Georgia,18\n{ASS_EVENTS}\
+         Dialogue: 0,0:00:01.00,0:00:02.00,Default,Ana,0,0,0,,um\n\
+         Comment: 0,0:00:03.00,0:00:03.00,Default (2),,0,0,0,,nota\n\
+         Dialogue: 0,0:00:03.00,0:00:04.00,Canto,,0,0,0,,la{{\\rDefault (2)}}la\n\
+         Dialogue: 0,0:00:05.00,0:00:06.00,Placa,,0,0,0,,{{\\pos(10,20)}}SAIDA\n\
+         Dialogue: 0,0:00:07.00,0:00:08.00,Default (2),,0,0,0,,fim\n"
+    );
+    assert_eq!(merge_text(&[(&first, Format::Ass), (&second, Format::Ass)]), expected);
+}
+
+#[test]
+fn merging_srt_into_ass_uses_the_ass_default_style() {
+    let first = format!(
+        "{ASS_HEAD}Style: Default,Arial,20\n{ASS_EVENTS}\
+         Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,dois\n"
+    );
+    let expected = format!(
+        "{ASS_HEAD}Style: Default,Arial,20\n{ASS_EVENTS}\
+         Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{{\\i1}}um{{\\i0}}\n\
+         Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,dois\n"
+    );
+    let srt = "1\n00:00:01,000 --> 00:00:02,000\n<i>um</i>\n";
+    assert_eq!(merge_text(&[(&first, Format::Ass), (srt, Format::Srt)]), expected);
+}
+
+#[test]
+fn merging_vtt_files_keeps_settings_and_definitions() {
+    // STYLE and REGION blocks must come before every cue, and identifiers
+    // must be unique (WebVTT spec, 4.1 and 4.3).
+    let first = "WEBVTT - um\n\nREGION\nid:topo\n\nintro\n\
+         00:00:05.000 --> 00:00:06.000 region:topo\n<c.x>dois</c>\n";
+    let second = "WEBVTT\n\nSTYLE\n::cue(.x) { color: red }\n\nNOTE antes de um\n\nintro\n\
+         00:00:01.000 --> 00:00:02.000 line:0\n<v Ana>um</v>\n";
+    let expected = "WEBVTT - um\n\nREGION\nid:topo\n\nSTYLE\n::cue(.x) { color: red }\n\n\
+         NOTE antes de um\n\n00:00:01.000 --> 00:00:02.000 line:0\n<v Ana>um</v>\n\n\
+         intro\n00:00:05.000 --> 00:00:06.000 region:topo\n<c.x>dois</c>\n";
+    assert_eq!(merge_text(&[(first, Format::Vtt), (second, Format::Vtt)]), expected);
+}
+
+#[test]
+fn merging_the_halves_of_a_split_file_restores_it() {
+    let ass = format!(
+        "{ASS_HEAD}Style: Default,Arial,20\n{ASS_EVENTS}\
+         Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,um\n\
+         Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,dois\n"
+    );
+    let vtt = "WEBVTT\n\nSTYLE\n::cue { color: red }\n\nNOTE oi\n\n\
+               00:00:01.000 --> 00:00:02.000 line:0\num\n\n\
+               00:00:05.000 --> 00:00:06.000\ndois\n";
+    for (input, format) in [(ass.as_str(), Format::Ass), (vtt, Format::Vtt)] {
+        let document = Subtitle::decode(input.as_bytes(), format).unwrap();
+        let (head, tail) = ops::split_at_time(&document, Time::from_millis(3_000)).unwrap();
+        let merged = ops::merge(&[head, tail]).unwrap();
+        assert_eq!(String::from_utf8(merged.encode().unwrap()).unwrap(), input);
+    }
+}
