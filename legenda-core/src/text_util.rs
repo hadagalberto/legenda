@@ -47,3 +47,32 @@ pub(crate) fn clean_lines(block: &str) -> Vec<String> {
     }
     lines
 }
+
+/// An inline tag at the start of a string.
+pub(crate) struct Tag<'a> {
+    /// Length in bytes, from `<` to `>` inclusive.
+    pub(crate) length: usize,
+    pub(crate) closing: bool,
+    /// The name as written, without attributes.
+    pub(crate) name: &'a str,
+}
+
+/// Reads the inline tag at the start of `text`, or returns `None` when the
+/// `<` there is literal text, as in `a < b`, `<3` or `x<y and z>w`. Only the
+/// names subtitle files use for markup count as tags.
+pub(crate) fn tag_at(text: &str) -> Option<Tag<'_>> {
+    const NAMES: [&str; 14] =
+        ["i", "b", "u", "s", "font", "br", "em", "strong", "span", "c", "v", "lang", "ruby", "rt"];
+    let close = text.strip_prefix('<')?.find('>')? + 1;
+    let inner = &text[1..close];
+    let (closing, body) = match inner.strip_prefix('/') {
+        Some(body) => (true, body.trim_start()),
+        None => (false, inner),
+    };
+    let name = body.split(|c: char| c.is_whitespace() || c == '.' || c == '/').next()?;
+    NAMES.iter().any(|known| name.eq_ignore_ascii_case(known)).then_some(Tag {
+        length: close + 1,
+        closing,
+        name,
+    })
+}

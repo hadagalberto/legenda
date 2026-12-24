@@ -247,7 +247,9 @@ pub fn from_plain_text(text: &str) -> String {
         let character = rest.as_bytes()[position];
         let after = &rest[position + 1..];
         if character == b'<' {
-            if let Some(close) = after.find('>') {
+            // `a < b > c` is literal text: no tag starts with a space.
+            if let Some(close) = after.find('>').filter(|_| !after.starts_with(char::is_whitespace))
+            {
                 let tag = after[..close].trim().to_ascii_lowercase();
                 let name = tag.split_whitespace().next().unwrap_or_default();
                 match name {

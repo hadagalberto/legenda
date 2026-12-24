@@ -14,7 +14,7 @@
 use crate::error::{parse_error, Result};
 use crate::model::PlainCue;
 use crate::ops::visible_text;
-use crate::text_util::{clean_lines, normalize_newlines, split_blocks_with_lines};
+use crate::text_util::{clean_lines, normalize_newlines, split_blocks_with_lines, tag_at};
 use crate::time::{Rational, Time};
 
 /// A format handled through plain cues only.
@@ -96,35 +96,78 @@ fn ttml_clock(time: Time) -> String {
     )
 }
 
+/// Escapes `text` for XML content and attributes. Characters that XML 1.0
+/// forbids even as references (most control characters) are dropped.
 fn escape_xml(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    let mut output = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => output.push_str("&amp;"),
+            '<' => output.push_str("&lt;"),
+            '>' => output.push_str("&gt;"),
+            '"' => output.push_str("&quot;"),
+            '\t' | '\n' | '\r' => output.push(character),
+            '\u{0}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {}
+            _ => output.push(character),
+        }
+    }
+    output
 }
 
 /// Neutral cue text to TTML content: `<i>`, `<b>` and `<u>` become styled
 /// spans, a newline becomes `<br/>`, any other tag is dropped and literal
 /// characters are escaped.
+///
+/// The result is always well formed. A tag left open (`{\i1}` in ASS lasts to
+/// the end of the line without a closing tag) is closed at the end, a stray
+/// closing tag is ignored, and overlapping tags (`<b><i></b></i>`) are closed
+/// and reopened so each keeps its extent.
 fn ttml_content(text: &str) -> String {
+    fn open(output: &mut String, tag: char) {
+        output.push_str(match tag {
+            'i' => r#"<span tts:fontStyle="italic">"#,
+            'b' => r#"<span tts:fontWeight="bold">"#,
+            _ => r#"<span tts:textDecoration="underline">"#,
+        });
+    }
+
     let mut output = String::new();
+    let mut stack: Vec<char> = Vec::new();
     let mut rest = text;
-    while let Some(open) = rest.find('<') {
-        output.push_str(&escape_xml(&rest[..open]).replace('\n', "<br/>"));
-        let Some(close) = rest[open..].find('>') else {
-            output.push_str(&escape_xml(&rest[open..]));
-            rest = "";
-            break;
+    while let Some(position) = rest.find('<') {
+        output.push_str(&escape_xml(&rest[..position]).replace('\n', "<br/>"));
+        rest = &rest[position..];
+        let Some(tag) = tag_at(rest) else {
+            output.push_str("&lt;");
+            rest = &rest[1..];
+            continue;
         };
-        let tag = rest[open + 1..open + close].trim().to_ascii_lowercase();
-        let name = tag.split_whitespace().next().unwrap_or_default();
-        match name {
-            "i" => output.push_str(r#"<span tts:fontStyle="italic">"#),
-            "b" => output.push_str(r#"<span tts:fontWeight="bold">"#),
-            "u" => output.push_str(r#"<span tts:textDecoration="underline">"#),
-            "/i" | "/b" | "/u" => output.push_str("</span>"),
-            _ => {}
+        let style = match tag.name {
+            "i" | "I" => Some('i'),
+            "b" | "B" => Some('b'),
+            "u" | "U" => Some('u'),
+            _ => None,
+        };
+        match style {
+            Some(style) if !tag.closing => {
+                open(&mut output, style);
+                stack.push(style);
+            }
+            Some(style) => {
+                if let Some(depth) = stack.iter().rposition(|&opened| opened == style) {
+                    output.push_str(&"</span>".repeat(stack.len() - depth));
+                    stack.remove(depth);
+                    for &reopened in &stack[depth..] {
+                        open(&mut output, reopened);
+                    }
+                }
+            }
+            None => {}
         }
-        rest = &rest[open + close + 1..];
+        rest = &rest[tag.length..];
     }
     output.push_str(&escape_xml(rest).replace('\n', "<br/>"));
+    output.push_str(&"</span>".repeat(stack.len()));
     output
 }
 

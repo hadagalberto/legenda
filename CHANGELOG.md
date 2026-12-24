@@ -59,6 +59,11 @@ item table and the tests that cover each item.
   - whisper.cpp transcripts: word pieces are joined into words (`in` + `acred`
     + `itável` + `!` was four separate karaoke words) and the `[_TT_n]`
     timestamp tokens are no longer shown as text.
+  - TTML output is well-formed XML for an unclosed `<i>` (every ASS line with
+    `{\i1}` and no `{\i0}`), a stray or overlapping closing tag and control
+    characters; readers rejected the whole file. Text between a literal `<`
+    and a later `>` is no longer dropped.
+  - `a < b e c > d` keeps its text when written as WebVTT.
 - **2026-12 improvement round**
   - SRT `{\an8}` becomes an ASS `\an8` override and WebVTT `line:0`, and
     comes back when converting to SRT, instead of showing as visible text.

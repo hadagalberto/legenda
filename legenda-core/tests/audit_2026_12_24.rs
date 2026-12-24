@@ -3,9 +3,10 @@
 //! Every expected value was worked out by hand from the input, a format
 //! specification or ffmpeg's behaviour, never copied from the library.
 
+use legenda_core::delivery::DeliveryFormat;
 use legenda_core::reflow::{reflow, ReflowOptions};
 use legenda_core::transcript::{parse_transcript, Word};
-use legenda_core::{FrameRate, PlainCue, Rational, ReflowPreset, Time};
+use legenda_core::{Format, FrameRate, PlainCue, Rational, ReflowPreset, Subtitle, Time};
 
 fn cue(start_ms: i64, end_ms: i64, text: &str) -> PlainCue {
     PlainCue::new(Time::from_millis(start_ms), Time::from_millis(end_ms), text)
@@ -145,4 +146,43 @@ fn whisper_cpp_tokens_of_unspaced_scripts_stay_separate() {
         [("今日", 0, 500), ("は、", 500, 1_000), ("晴れ", 1_000, 2_000)],
         "punctuation joins the word before it; two letters do not join"
     );
+}
+
+/// Writes one cue as TTML, checks the XML with an independent parser and
+/// returns what legenda reads back.
+fn ttml_round_trip(text: &str) -> String {
+    let document = DeliveryFormat::Ttml.write(&[cue(1_000, 2_000, text)], "pt-BR");
+    roxmltree::Document::parse(&document)
+        .unwrap_or_else(|error| panic!("{text:?} gives malformed XML: {error}\n{document}"));
+    let cues = DeliveryFormat::Ttml.parse(&document).unwrap();
+    assert_eq!(cues.len(), 1);
+    cues[0].text.clone()
+}
+
+#[test]
+fn ttml_is_well_formed_for_unbalanced_markup_and_control_characters() {
+    // `{\\i1}aberto` in ASS has no closing tag; it lasts to the end of the cue.
+    assert_eq!(ttml_round_trip("<i>aberto"), "<i>aberto</i>");
+    assert_eq!(ttml_round_trip("solto</i> fim"), "solto fim");
+    assert_eq!(ttml_round_trip("<b>x<i>y</b>z</i>"), "<b>x<i>y</i></b><i>z</i>");
+    // U+000B is not an XML 1.0 `Char`, not even as `&#11;`.
+    assert_eq!(ttml_round_trip("oi\u{b}z"), "oiz");
+}
+
+#[test]
+fn ttml_keeps_literal_angle_brackets() {
+    assert_eq!(ttml_round_trip("a < b e c > d"), "a < b e c > d");
+    assert_eq!(ttml_round_trip("eu <3 você"), "eu <3 você");
+}
+
+#[test]
+fn a_comparison_is_not_markup_in_any_format() {
+    // `< b e c >` starts with a space, so it is not a tag. WebVTT output used
+    // to be `a <b> d`: the text between the signs was lost.
+    let text = "a < b e c > d";
+    for format in [Format::Srt, Format::Vtt, Format::Ass] {
+        let written = Subtitle::from_plain(format, &[cue(1_000, 2_000, text)]).unwrap();
+        let read = Subtitle::decode(&written.encode().unwrap(), format).unwrap();
+        assert_eq!(read.plain_cues().unwrap()[0].text, text, "{}", format.name());
+    }
 }
