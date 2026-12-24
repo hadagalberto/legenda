@@ -207,3 +207,56 @@ fn reading_speed_counts_the_text_after_a_literal_bracket() {
     assert_eq!(ops::visible_char_count("5 < 6"), 5);
     assert_eq!(ops::visible_char_count("{\\an8}<font color=\"#FFF\">5</font> <b>< 6</b>"), 5);
 }
+
+/// `(start ms, text)` of every cue in a document.
+fn starts_and_texts(input: &str, format: Format) -> Vec<(i64, String)> {
+    let document = Subtitle::decode(input.as_bytes(), format).unwrap();
+    let cues = document.plain_cues().unwrap();
+    cues.into_iter().map(|cue| (cue.start.as_millis().num(), cue.text)).collect()
+}
+
+fn owned(expected: &[(i64, &str)]) -> Vec<(i64, String)> {
+    expected.iter().map(|(start, text)| (*start, (*text).to_owned())).collect()
+}
+
+#[test]
+fn srt_cues_without_a_blank_line_between_them_are_separate() {
+    // ffmpeg 8 reads the same three cues from this input. Cue 2 used to be
+    // shown as text of cue 1, index and timing line included.
+    let input = "1\n00:00:01,000 --> 00:00:02,000\num\n\
+                 2\n00:00:03,000 --> 00:00:04,000\ndois\n\n\
+                 3\n00:00:05,000 --> 00:00:06,000\ntrês --> fim\n";
+    assert_eq!(
+        starts_and_texts(input, Format::Srt),
+        owned(&[(1_000, "um"), (3_000, "dois"), (5_000, "três --> fim")])
+    );
+}
+
+#[test]
+fn vtt_timing_lines_start_a_cue_without_a_blank_line() {
+    // WebVTT spec, "collect a WebVTT block": a line with `-->` ends the
+    // header, and a second one ends the current cue. A line before it is
+    // text of the previous cue, not an identifier.
+    let input = "WEBVTT\n00:01.000 --> 00:02.000\num\n00:03.000 --> 00:04.000\ndois\n\n\
+                 00:05.000 --> 00:06.000\ntrês\n";
+    assert_eq!(
+        starts_and_texts(input, Format::Vtt),
+        owned(&[(1_000, "um"), (3_000, "dois"), (5_000, "três")])
+    );
+}
+
+#[test]
+fn a_blank_line_inside_a_cue_does_not_cut_it_short() {
+    // ASS `um\\N\\Ndois`: SRT and WebVTT end a cue at a blank line, so
+    // `dois` used to be lost to every reader.
+    let cues = [cue(1_000, 2_000, "um\n\ndois"), cue(3_000, 4_000, "fim")];
+    for format in [Format::Srt, Format::Vtt] {
+        let written = Subtitle::from_plain(format, &cues).unwrap().encode().unwrap();
+        assert_eq!(
+            starts_and_texts(std::str::from_utf8(&written).unwrap(), format),
+            owned(&[(1_000, "um\ndois"), (3_000, "fim")]),
+            "{}",
+            format.name()
+        );
+    }
+}

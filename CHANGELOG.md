@@ -66,6 +66,11 @@ item table and the tests that cover each item.
   - `a < b e c > d` keeps its text when written as WebVTT.
   - SBV and LRC output keep the text after a literal `<` or `{` (`a < b` was
     cut to `a`), and `lint` and `reflow` count it.
+  - A missing blank line between two SRT or WebVTT cues no longer turns the
+    second cue, timing line included, into text of the first; a WebVTT cue
+    right after the `WEBVTT` line is no longer dropped.
+  - A blank line inside a cue (ASS `\N\N`) is left out of SRT and WebVTT
+    output, where it ended the cue and hid the rest of the text.
 - **2026-12 improvement round**
   - SRT `{\an8}` becomes an ASS `\an8` override and WebVTT `line:0`, and
     comes back when converting to SRT, instead of showing as visible text.

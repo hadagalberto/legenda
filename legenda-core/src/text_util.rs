@@ -35,6 +35,47 @@ pub(crate) fn split_blocks_with_lines(input: &str) -> Vec<(usize, String)> {
     blocks
 }
 
+/// Splits blocks in which a later timing line starts another cue because the
+/// blank line before it is missing. `is_timing` recognises a complete timing
+/// line, so a `-->` inside cue text does not split. With `numbered`, a line
+/// of digits right before the timing line belongs to the new cue (SRT).
+pub(crate) fn split_joined_cues(
+    blocks: Vec<(usize, String)>,
+    is_timing: impl Fn(&str) -> bool,
+    numbered: bool,
+) -> Vec<(usize, String)> {
+    let mut result = Vec::with_capacity(blocks.len());
+    for (first_line, block) in blocks {
+        let lines: Vec<&str> = block.lines().collect();
+        let mut start = 0;
+        let mut timing = lines.iter().position(|line| line.contains("-->"));
+        while let Some(previous) = timing {
+            timing = (previous + 1..lines.len()).find(|&index| is_timing(lines[index]));
+            let Some(next) = timing else { break };
+            let index_line = lines[next - 1].trim();
+            let has_index = numbered
+                && next - 1 > previous
+                && !index_line.is_empty()
+                && index_line.bytes().all(|byte| byte.is_ascii_digit());
+            let boundary = if has_index { next - 1 } else { next };
+            result.push((first_line + start, lines[start..boundary].join("\n")));
+            start = boundary;
+        }
+        result.push((first_line + start, lines[start..].join("\n")));
+    }
+    result
+}
+
+/// Appends cue text to an SRT or WebVTT document. Blank lines are left out:
+/// both formats end the cue at the first one, so everything after it would
+/// be lost to the reader.
+pub(crate) fn push_cue_text(output: &mut String, text: &str) {
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        output.push_str(line);
+        output.push('\n');
+    }
+}
+
 /// Removes leading and trailing blank lines from a block and trims trailing
 /// whitespace from every remaining line.
 pub(crate) fn clean_lines(block: &str) -> Vec<String> {

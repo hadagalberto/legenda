@@ -2,7 +2,9 @@
 
 use crate::error::{parse_error, Error, Result};
 use crate::model::ParseOptions;
-use crate::text_util::{clean_lines, normalize_newlines, split_blocks_with_lines};
+use crate::text_util::{
+    clean_lines, normalize_newlines, push_cue_text, split_blocks_with_lines, split_joined_cues,
+};
 use crate::time::Time;
 use crate::warnings;
 
@@ -25,8 +27,8 @@ pub struct SrtDocument {
 /// Parses SRT text with the default, tolerant [`ParseOptions`].
 ///
 /// Tolerated quirks: UTF-8 BOM, LF/CRLF/CR line endings, missing indices,
-/// `,` or `.` millisecond separators, extra blank lines, and coordinates
-/// after the end timestamp. Inline markup is preserved verbatim. A block
+/// `,` or `.` millisecond separators, extra or missing blank lines between
+/// cues, and coordinates after the end timestamp. Inline markup is preserved verbatim. A block
 /// without a valid timing line is skipped with a warning, as players do,
 /// unless no cue survives.
 pub fn parse(input: &str) -> Result<SrtDocument> {
@@ -40,9 +42,12 @@ pub fn parse_with(input: &str, options: ParseOptions) -> Result<SrtDocument> {
     let mut cues = Vec::new();
     let mut first_error = None;
 
-    for (block_number, (line_number, block)) in
-        split_blocks_with_lines(&normalised).iter().enumerate()
-    {
+    let blocks = split_joined_cues(
+        split_blocks_with_lines(&normalised),
+        |line| parse_timestamp_line(line).is_ok(),
+        true,
+    );
+    for (block_number, (line_number, block)) in blocks.iter().enumerate() {
         let lines = clean_lines(block);
         let Some(timestamp_index) = lines.iter().position(|line| line.contains("-->")) else {
             let error = parse_error(
@@ -174,12 +179,7 @@ pub fn write(document: &SrtDocument) -> String {
         output.push_str(" --> ");
         output.push_str(&cue.end.format_srt());
         output.push('\n');
-        // An empty cue is only its index and timing; an empty text line
-        // would add a second blank line before the next cue.
-        if !cue.text.is_empty() {
-            output.push_str(&cue.text);
-            output.push('\n');
-        }
+        push_cue_text(&mut output, &cue.text);
     }
     output
 }
