@@ -437,10 +437,16 @@ impl Subtitle {
     /// styles and `Comment:` events, WebVTT header and NOTE/STYLE/REGION
     /// blocks) is copied into both halves.
     pub fn split_after(&self, count: usize) -> (Self, Self) {
+        self.split_where(|position| position < count)
+    }
+
+    /// Like [`Subtitle::split_after`], with the first half made of the cues
+    /// whose zero-based position satisfies `in_first`.
+    pub(crate) fn split_where(&self, in_first: impl Fn(usize) -> bool) -> (Self, Self) {
         let mut first = self.clone();
         let mut second = self.clone();
-        first.retain_cues(|position| position < count);
-        second.retain_cues(|position| position >= count);
+        first.retain_cues(&in_first);
+        second.retain_cues(|position| !in_first(position));
         (first, second)
     }
 

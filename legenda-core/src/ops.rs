@@ -370,10 +370,10 @@ pub fn merge(documents: &[Subtitle]) -> Result<Subtitle> {
 }
 
 /// Splits a document into cues starting strictly before `at` and the rest.
+/// The cues need not be in time order (ASS files often are not).
 pub fn split_at_time(document: &Subtitle, at: Time) -> Result<(Subtitle, Subtitle)> {
     let cues = document.plain_cues()?;
-    let index = cues.partition_point(|cue| cue.start < at);
-    split_at_index(document, index)
+    Ok(document.split_where(|position| cues.get(position).is_some_and(|cue| cue.start < at)))
 }
 
 /// Splits a document after `index` cues. Both halves keep the source's

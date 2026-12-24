@@ -71,6 +71,8 @@ item table and the tests that cover each item.
     right after the `WEBVTT` line is no longer dropped.
   - A blank line inside a cue (ASS `\N\N`) is left out of SRT and WebVTT
     output, where it ended the cue and hid the rest of the text.
+  - `split --at` sorts every cue into the right half when the file is not in
+    time order, as many ASS files are not.
 - **2026-12 improvement round**
   - SRT `{\an8}` becomes an ASS `\an8` override and WebVTT `line:0`, and
     comes back when converting to SRT, instead of showing as visible text.

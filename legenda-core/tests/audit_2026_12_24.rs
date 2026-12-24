@@ -260,3 +260,24 @@ fn a_blank_line_inside_a_cue_does_not_cut_it_short() {
         );
     }
 }
+
+#[test]
+fn split_by_time_works_on_events_out_of_time_order() {
+    let event = |start: &str, end: &str, text: &str| {
+        format!("Dialogue: 0,0:00:{start}.00,0:00:{end}.00,Default,,0,0,0,,{text}\n")
+    };
+    let input = format!(
+        "[Script Info]\nScriptType: v4.00+\n\n[Events]\n\
+         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n{}{}{}",
+        event("10", "12", "tarde"),
+        event("01", "02", "cedo"),
+        event("11", "12", "depois")
+    );
+    let document = Subtitle::decode(input.as_bytes(), Format::Ass).unwrap();
+    let (first, second) = ops::split_at_time(&document, Time::from_millis(5_000)).unwrap();
+    let texts = |half: &Subtitle| -> Vec<String> {
+        half.plain_cues().unwrap().into_iter().map(|cue| cue.text).collect()
+    };
+    assert_eq!(texts(&first), ["cedo"]);
+    assert_eq!(texts(&second), ["tarde", "depois"]);
+}
