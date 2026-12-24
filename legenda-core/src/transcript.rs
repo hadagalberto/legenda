@@ -160,28 +160,7 @@ fn parse_whisper_cpp(value: &Value) -> Result<Vec<Segment>> {
         let end = offset_value(offsets, "to", "end");
         let raw: Vec<RawWord> = if let Some(tokens) = entry.get("tokens").and_then(Value::as_array)
         {
-            tokens
-                .iter()
-                .filter_map(|token| {
-                    let text = clean_word(token.get("text").and_then(Value::as_str));
-                    // The full JSON also contains control tokens such as
-                    // `<|endoftext|>` and `<|startoftranscript|>`; they carry
-                    // no timings and are not words a viewer should see.
-                    if text.is_empty() || is_special_token(&text) {
-                        return None;
-                    }
-                    let token_offsets = token.get("offsets");
-                    Some(RawWord {
-                        text,
-                        start: offset_value(token_offsets, "from", "start"),
-                        end: offset_value(token_offsets, "to", "end"),
-                        score: token
-                            .get("p")
-                            .and_then(Value::as_f64)
-                            .filter(|probability| probability.is_finite()),
-                    })
-                })
-                .collect()
+            words_from_tokens(tokens)
         } else {
             entry
                 .get("text")
@@ -219,6 +198,83 @@ fn parse_whisper_cpp(value: &Value) -> Result<Vec<Segment>> {
         return Err(parse_error("transcript", "whisper.cpp JSON has no words"));
     }
     Ok(result)
+}
+
+/// Joins whisper.cpp tokens into words.
+///
+/// A token is a piece of a word: the first piece of a word starts with a
+/// space (`" in"`, `"acred"`, `"itável"`) and punctuation is a token of its
+/// own. A piece without the space continues the previous word, except between
+/// two characters of a script written without spaces (Chinese, Japanese,
+/// Thai), where the tokens stay separate so a page can break between them.
+/// A segment in which no token has a leading space carries no word
+/// boundaries at all, so its tokens are taken as whole words.
+fn words_from_tokens(tokens: &[Value]) -> Vec<RawWord> {
+    let pieces: Vec<(&str, &Value)> = tokens
+        .iter()
+        .filter_map(|token| Some((token.get("text").and_then(Value::as_str)?, token)))
+        // The full JSON also contains control tokens such as `[_BEG_]` and
+        // `<|endoftext|>`; they are not words a viewer should see.
+        .filter(|(text, _)| !text.is_empty() && !is_special_token(text.trim()))
+        .collect();
+    let has_boundaries = pieces.iter().any(|(text, _)| text.starts_with(char::is_whitespace));
+    let mut words: Vec<RawWord> = Vec::new();
+    // Whether the next piece may continue the last word.
+    let mut open = false;
+    for (text, token) in pieces {
+        let offsets = token.get("offsets");
+        let end = offset_value(offsets, "to", "end");
+        let score =
+            token.get("p").and_then(Value::as_f64).filter(|probability| probability.is_finite());
+        let cleaned = clean_word(Some(text));
+        let continues = open && has_boundaries && !text.starts_with(char::is_whitespace);
+        open = !text.ends_with(char::is_whitespace);
+        if cleaned.is_empty() {
+            continue;
+        }
+        if let Some(last) = words.last_mut().filter(|last| {
+            continues
+                && !(last.text.chars().next_back().is_some_and(|character| {
+                    is_unspaced_script(character) || is_wide_punctuation(character)
+                }) && cleaned.chars().next().is_some_and(is_unspaced_script))
+        }) {
+            last.text.push_str(&cleaned);
+            last.end = end.or(last.end);
+            // A word is only as certain as its least certain piece.
+            last.score = match (last.score, score) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            continue;
+        }
+        words.push(RawWord {
+            text: cleaned,
+            start: offset_value(offsets, "from", "start"),
+            end,
+            score,
+        });
+    }
+    words
+}
+
+/// Letters of scripts that put no space between words: Thai, Lao, Myanmar,
+/// Khmer, kana and Han. Their punctuation is not included.
+fn is_unspaced_script(character: char) -> bool {
+    matches!(character,
+        '\u{0e00}'..='\u{0eff}'
+            | '\u{1000}'..='\u{109f}'
+            | '\u{1780}'..='\u{17ff}'
+            | '\u{3005}'..='\u{3007}'
+            | '\u{3041}'..='\u{30ff}'
+            | '\u{3400}'..='\u{4dbf}'
+            | '\u{4e00}'..='\u{9fff}'
+            | '\u{f900}'..='\u{faff}'
+            | '\u{20000}'..='\u{3ffff}')
+}
+
+/// CJK and full-width punctuation such as `、` and `！`.
+fn is_wide_punctuation(character: char) -> bool {
+    matches!(character, '\u{3001}'..='\u{303f}' | '\u{ff01}'..='\u{ff0f}' | '\u{ff1a}'..='\u{ff1f}')
 }
 
 fn parse_openai(value: &Value) -> Result<Vec<Segment>> {
@@ -515,11 +571,12 @@ fn offset_value(offsets: Option<&Value>, name: &str, legacy: &str) -> Option<Tim
     millis_value(offsets.get(name)).or_else(|| millis_value(offsets.get(legacy)))
 }
 
-/// True for whisper.cpp control tokens (`<|endoftext|>` and friends), which
-/// are never spoken words.
+/// True for whisper.cpp control tokens, which are never spoken words:
+/// `<|endoftext|>` and friends, and the names whisper.cpp gives its own
+/// (`[_BEG_]`, `[_TT_100]`, `[_LANG_pt]`, `[_extra_token_50257]`).
 fn is_special_token(text: &str) -> bool {
     (text.starts_with("<|") && text.ends_with("|>"))
-        || (text.starts_with("[_") && text.ends_with("_]"))
+        || (text.starts_with("[_") && text.ends_with(']'))
 }
 
 /// Reads a time in milliseconds (whisper.cpp) from JSON.

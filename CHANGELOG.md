@@ -56,6 +56,9 @@ item table and the tests that cover each item.
   - Several untimed words in a row (WhisperX leaves numerals untimed) share the
     time before the next timed word. The later ones used to start after they
     ended, so their karaoke page was invisible.
+  - whisper.cpp transcripts: word pieces are joined into words (`in` + `acred`
+    + `itável` + `!` was four separate karaoke words) and the `[_TT_n]`
+    timestamp tokens are no longer shown as text.
 - **2026-12 improvement round**
   - SRT `{\an8}` becomes an ASS `\an8` override and WebVTT `line:0`, and
     comes back when converting to SRT, instead of showing as visible text.

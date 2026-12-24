@@ -96,15 +96,53 @@ fn a_run_of_untimed_words_fits_before_the_next_timed_word() {
 
 #[test]
 fn a_trailing_run_of_untimed_words_ends_with_the_segment() {
-    // One second is left after `sala` for `1` and `234`: weights 1 and 3, so
-    // 3.0-3.25 and 3.25-4.0. The last word used to end before it started.
+    // One second is left after `sala` for `234` and `1`: weights 3 and 1, so
+    // 3.0-3.75 and 3.75-4.0. `1` used to run from 4.5 back to 4.0.
     let transcript = parse_transcript(
         r#"{"segments":[{"start":0,"end":4,"words":[
-            {"word":"sala","start":0,"end":3},{"word":"1"},{"word":"234"}]}]}"#,
+            {"word":"sala","start":0,"end":3},{"word":"234"},{"word":"1"}]}]}"#,
     )
     .unwrap();
     assert_eq!(
         timings(&transcript.words),
-        [("sala", 0, 3_000), ("1", 3_000, 3_250), ("234", 3_250, 4_000)]
+        [("sala", 0, 3_000), ("234", 3_000, 3_750), ("1", 3_750, 4_000)]
+    );
+}
+
+#[test]
+fn whisper_cpp_word_pieces_are_joined_and_control_tokens_dropped() {
+    // The shape `whisper-cli -ojf` writes: a word starts with a space, its
+    // remaining pieces and the punctuation do not, and the segment is framed
+    // by `[_BEG_]` and `[_TT_n]` timestamp tokens.
+    let transcript = parse_transcript(
+        r#"{"transcription":[{"offsets":{"from":0,"to":2000},"text":" Olá, inacreditável!","tokens":[
+            {"text":"[_BEG_]","offsets":{"from":0,"to":0},"p":0.9},
+            {"text":" Olá","offsets":{"from":0,"to":400},"p":0.9},
+            {"text":",","offsets":{"from":400,"to":500},"p":0.8},
+            {"text":" in","offsets":{"from":500,"to":700},"p":0.9},
+            {"text":"acred","offsets":{"from":700,"to":1100},"p":0.5},
+            {"text":"itável","offsets":{"from":1100,"to":1700},"p":0.7},
+            {"text":"!","offsets":{"from":1700,"to":2000},"p":0.9},
+            {"text":"[_TT_100]","offsets":{"from":2000,"to":2000},"p":0.4}]}]}"#,
+    )
+    .unwrap();
+    assert_eq!(timings(&transcript.words), [("Olá,", 0, 500), ("inacreditável!", 500, 2_000)]);
+    assert_eq!(transcript.words[1].score, Some(0.5));
+}
+
+#[test]
+fn whisper_cpp_tokens_of_unspaced_scripts_stay_separate() {
+    let transcript = parse_transcript(
+        r#"{"transcription":[{"offsets":{"from":0,"to":2000},"text":" 今日は、晴れ","tokens":[
+            {"text":" 今日","offsets":{"from":0,"to":500}},
+            {"text":"は","offsets":{"from":500,"to":800}},
+            {"text":"、","offsets":{"from":800,"to":1000}},
+            {"text":"晴れ","offsets":{"from":1000,"to":2000}}]}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        timings(&transcript.words),
+        [("今日", 0, 500), ("は、", 500, 1_000), ("晴れ", 1_000, 2_000)],
+        "punctuation joins the word before it; two letters do not join"
     );
 }
