@@ -356,3 +356,44 @@ fn overlapping_karaoke_pages_are_not_drawn_on_top_of_each_other() {
         ]
     );
 }
+
+#[test]
+fn ttml_from_before_the_recommendation_is_read() {
+    // The 2006 draft namespace, still found in `.dfxp` files. It used to give
+    // zero cues and exit successfully.
+    let input = r##"<tt xmlns="http://www.w3.org/2006/10/ttaf1"
+        xmlns:tts="http://www.w3.org/2006/10/ttaf1#style"><body><div>
+        <p begin="00:00:01.00" end="00:00:02.00"><span tts:fontStyle="italic">oi</span></p>
+        </div></body></tt>"##;
+    let cues = DeliveryFormat::Ttml.parse(input).unwrap();
+    assert_eq!(cues, [cue(1_000, 2_000, "<i>oi</i>")]);
+    // A namespace that is not TTML is an error, not an empty subtitle.
+    assert!(DeliveryFormat::Ttml.parse(r#"<tt xmlns="urn:x"><body/></tt>"#).is_err());
+}
+
+#[test]
+fn ttml_ticks_default_to_frames_when_a_frame_rate_is_given() {
+    // TTML1 6.2.10. At 25 fps without ttp:tickRate, 50t is 2 s (it used to be
+    // 50 s); without a frame rate a tick is one second.
+    let document = |parameters: &str| {
+        format!(
+            "<tt xmlns=\"http://www.w3.org/ns/ttml\" \
+             xmlns:ttp=\"http://www.w3.org/ns/ttml#parameter\" {parameters}>\
+             <body><div><p begin=\"50t\" end=\"75t\">x</p></div></body></tt>"
+        )
+    };
+    let start = |parameters: &str| {
+        DeliveryFormat::Ttml.parse(&document(parameters)).unwrap()[0].start.as_millis().num()
+    };
+    assert_eq!(start("ttp:frameRate=\"25\""), 2_000);
+    assert_eq!(start("ttp:frameRate=\"25\" ttp:subFrameRate=\"2\""), 1_000);
+    assert_eq!(start("ttp:frameRate=\"25\" ttp:tickRate=\"100\""), 500);
+    assert_eq!(start(""), 50_000);
+}
+
+#[test]
+fn ntsc_is_the_video_rate() {
+    // ffmpeg-utils "Video rate": ntsc = 30000/1001, ntsc-film = 24000/1001.
+    assert_eq!(FrameRate::parse("ntsc").unwrap(), FrameRate::FPS_29_97);
+    assert_eq!(FrameRate::parse("ntsc-film").unwrap(), FrameRate::FPS_23_976);
+}

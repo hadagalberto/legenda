@@ -35,10 +35,12 @@ impl FrameRate {
     pub fn parse(input: &str) -> Result<Self> {
         let key = input.trim().to_ascii_lowercase().replace(' ', "");
         match key.as_str() {
-            "23.976" | "23.976fps" | "24000/1001" | "ntsc" | "ntscfilm" => Ok(Self::FPS_23_976),
+            "23.976" | "23.976fps" | "24000/1001" | "ntsc-film" | "ntscfilm" => {
+                Ok(Self::FPS_23_976)
+            }
             "24" | "24fps" => Ok(Self::FPS_24),
             "25" | "25fps" | "pal" => Ok(Self::FPS_25),
-            "29.97" | "29.97fps" | "30000/1001" => Ok(Self::FPS_29_97),
+            "29.97" | "29.97fps" | "30000/1001" | "ntsc" => Ok(Self::FPS_29_97),
             "30" | "30fps" => Ok(Self::FPS_30),
             "50" | "50fps" => Ok(Self::FPS_50),
             "60" | "60fps" => Ok(Self::FPS_60),

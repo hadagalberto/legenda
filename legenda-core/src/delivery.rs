@@ -84,6 +84,37 @@ const TTP_NS: &str = "http://www.w3.org/ns/ttml#parameter";
 const TTS_NS: &str = "http://www.w3.org/ns/ttml#styling";
 const TTM_NS: &str = "http://www.w3.org/ns/ttml#metadata";
 
+/// The TTML namespace and the ones older drafts used. `.dfxp` files written
+/// before the 2010 Recommendation still carry the latter.
+const TT_NAMESPACES: [&str; 4] = [
+    TT_NS,
+    "http://www.w3.org/2006/10/ttaf1",
+    "http://www.w3.org/2006/04/ttaf1",
+    "http://www.w3.org/2004/11/ttaf1",
+];
+
+fn is_tt_element(node: roxmltree::Node, name: &str) -> bool {
+    node.tag_name().name() == name
+        && node.tag_name().namespace().is_some_and(|uri| TT_NAMESPACES.contains(&uri))
+}
+
+/// The attribute `name` from the TTML vocabulary `fragment` (`parameter`,
+/// `styling`, `metadata`), in the current namespace or an older one. The
+/// drafts also used `#style` for `#styling`.
+fn tt_attribute<'a>(node: roxmltree::Node<'a, '_>, fragment: &str, name: &str) -> Option<&'a str> {
+    node.attributes()
+        .find(|attribute| {
+            attribute.name() == name
+                && attribute.namespace().and_then(|uri| uri.split_once('#')).is_some_and(
+                    |(base, found)| {
+                        TT_NAMESPACES.contains(&base)
+                            && (found == fragment || (found == "style" && fragment == "styling"))
+                    },
+                )
+        })
+        .map(|attribute| attribute.value())
+}
+
 /// `HH:MM:SS.mmm`, a TTML clock time with a fraction.
 fn ttml_clock(time: Time) -> String {
     let ms = millis(time);
@@ -287,7 +318,7 @@ fn ttml_text(node: roxmltree::Node, output: &mut String) {
                     output.push('\n');
                 }
                 "span" => {
-                    let style = |name: &str| child.attribute((TTS_NS, name));
+                    let style = |name: &str| tt_attribute(child, "styling", name);
                     let mut tags = Vec::new();
                     if style("fontStyle") == Some("italic") {
                         tags.push("i");
@@ -323,8 +354,12 @@ pub fn parse_ttml(text: &str) -> Result<Vec<PlainCue>> {
     if root.tag_name().name() != "tt" {
         return Err(parse_error("TTML", "the root element is not <tt>"));
     }
+    if !is_tt_element(root, "tt") {
+        let namespace = root.tag_name().namespace().unwrap_or("none");
+        return Err(parse_error("TTML", format!("unsupported namespace on <tt>: {namespace}")));
+    }
     let rate = |name: &str, default: i64| -> Result<Rational> {
-        match root.attribute((TTP_NS, name)) {
+        match tt_attribute(root, "parameter", name) {
             Some(value) => {
                 let parsed: i64 = value
                     .trim()
@@ -336,7 +371,7 @@ pub fn parse_ttml(text: &str) -> Result<Vec<PlainCue>> {
         }
     };
     let mut frame_rate = rate("frameRate", 30)?;
-    if let Some(multiplier) = root.attribute((TTP_NS, "frameRateMultiplier")) {
+    if let Some(multiplier) = tt_attribute(root, "parameter", "frameRateMultiplier") {
         let mut parts = multiplier.split_whitespace().map(str::parse::<i64>);
         if let (Some(Ok(num)), Some(Ok(den))) = (parts.next(), parts.next()) {
             if num > 0 && den > 0 {
@@ -344,11 +379,22 @@ pub fn parse_ttml(text: &str) -> Result<Vec<PlainCue>> {
             }
         }
     }
-    let parameters = TimeParameters { frame_rate, tick_rate: rate("tickRate", 1)? };
+    // TTML1 6.2.10: without ttp:tickRate a tick is a sub-frame when a frame
+    // rate is given, and one second otherwise.
+    let default_tick_rate = if tt_attribute(root, "parameter", "frameRate").is_some() {
+        frame_rate.checked_mul(rate("subFrameRate", 1)?)?
+    } else {
+        Rational::from_int(1)
+    };
+    let tick_rate = match tt_attribute(root, "parameter", "tickRate") {
+        Some(_) => rate("tickRate", 1)?,
+        None => default_tick_rate,
+    };
+    let parameters = TimeParameters { frame_rate, tick_rate };
 
     let mut regions_top = std::collections::HashSet::new();
-    for region in root.descendants().filter(|node| node.has_tag_name((TT_NS, "region"))) {
-        if region.attribute((TTS_NS, "displayAlign")) == Some("before") {
+    for region in root.descendants().filter(|node| is_tt_element(*node, "region")) {
+        if tt_attribute(region, "styling", "displayAlign") == Some("before") {
             if let Some(id) = region.attribute(("http://www.w3.org/XML/1998/namespace", "id")) {
                 regions_top.insert(id.to_owned());
             }
@@ -356,7 +402,7 @@ pub fn parse_ttml(text: &str) -> Result<Vec<PlainCue>> {
     }
 
     let mut cues = Vec::new();
-    for paragraph in root.descendants().filter(|node| node.has_tag_name((TT_NS, "p"))) {
+    for paragraph in root.descendants().filter(|node| is_tt_element(*node, "p")) {
         // Begin times of enclosing elements accumulate (TTML time containment).
         let mut base = Rational::ZERO;
         for ancestor in paragraph.ancestors().skip(1) {
@@ -386,7 +432,7 @@ pub fn parse_ttml(text: &str) -> Result<Vec<PlainCue>> {
         if paragraph.attribute("region").is_some_and(|region| regions_top.contains(region)) {
             cue.alignment = Some(8);
         }
-        cue.speaker = paragraph.attribute((TTM_NS, "agent")).map(str::to_owned);
+        cue.speaker = tt_attribute(paragraph, "metadata", "agent").map(str::to_owned);
         cues.push(cue);
     }
     Ok(cues)

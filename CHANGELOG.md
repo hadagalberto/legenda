@@ -83,6 +83,11 @@ item table and the tests that cover each item.
     out of time order, and overstated the length of a contained overlap.
   - Karaoke pages from overlapping transcript segments no longer cover each
     other: a page ends when the next one starts.
+  - TTML in the namespaces of the older drafts (`.dfxp`) is read instead of
+    giving zero cues with a successful exit, and an unknown namespace is an
+    error. Ticks default to frames when only `ttp:frameRate` is given.
+  - The frame rate name `ntsc` means 29.97 fps, as in ffmpeg; it meant 23.976.
+    Use `ntsc-film` for that.
 - **2026-12 improvement round**
   - SRT `{\an8}` becomes an ASS `\an8` override and WebVTT `line:0`, and
     comes back when converting to SRT, instead of showing as visible text.
