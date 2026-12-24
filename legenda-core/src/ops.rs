@@ -441,6 +441,7 @@ fn normalize_spaces(input: &str) -> String {
 /// and lines left with nothing but a dialogue hyphen are removed too.
 pub fn strip_hearing_impaired_text(text: &str) -> String {
     let mut cleaned = String::with_capacity(text.len());
+    let mut found = false;
     let mut rest = text;
     while let Some(character) = rest.chars().next() {
         let annotation = match character {
@@ -451,12 +452,17 @@ pub fn strip_hearing_impaired_text(text: &str) -> String {
         };
         let length = annotation.unwrap_or(character.len_utf8());
         if annotation.is_some() {
+            found = true;
             // Markup inside the annotation may close or open outside it.
             push_markup(&mut cleaned, &rest[..length]);
         } else {
             cleaned.push(character);
         }
         rest = &rest[length..];
+    }
+    if !found {
+        let lines = text.lines().map(normalize_spaces).filter(|line| !line.is_empty());
+        return lines.collect::<Vec<_>>().join("\n");
     }
     finish_removal(&cleaned)
 }

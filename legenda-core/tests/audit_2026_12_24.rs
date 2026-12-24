@@ -4,6 +4,8 @@
 //! specification or ffmpeg's behaviour, never copied from the library.
 
 use legenda_core::delivery::DeliveryFormat;
+use legenda_core::karaoke::{self, KaraokeOptions, KaraokePreset};
+use legenda_core::lint::{lint, LintConfig, LintRule};
 use legenda_core::ops;
 use legenda_core::reflow::{reflow, ReflowOptions};
 use legenda_core::transcript::{parse_transcript, Word};
@@ -307,4 +309,50 @@ fn strip_speakers_keeps_times_and_finds_labels_inside_markup() {
     assert_eq!(strip("<i>JOÃO: oi</i>"), "<i>oi</i>");
     assert_eq!(strip("- <b>MARIA:</b> tchau"), "- tchau");
     assert_eq!(strip("AGENTE 7: pronto"), "pronto");
+}
+
+#[test]
+fn strip_hi_leaves_cues_without_annotations_alone() {
+    assert_eq!(ops::strip_hearing_impaired_text("<i></i>-\n-"), "<i></i>-\n-");
+}
+
+/// `(cue number, overlap in milliseconds)` of every overlap `lint` reports.
+fn overlaps(cues: &[PlainCue]) -> Vec<(usize, i64)> {
+    let config = LintConfig::netflix_ptbr(FrameRate::FPS_24, false).unwrap();
+    lint(cues, &config)
+        .into_iter()
+        .filter(|issue| issue.rule == LintRule::Overlap)
+        .map(|issue| (issue.cue, (issue.value * 1_000.0).round() as i64))
+        .collect()
+}
+
+#[test]
+fn lint_reports_every_overlap_with_its_real_length() {
+    // Cue 1 lasts 0-6 s. Cue 2 (1-2 s) overlaps it for its whole second, not
+    // for five, and cue 3 (4-5 s) overlaps it too; it used to be compared
+    // with cue 2 only.
+    let long = [cue(0, 6_000, "um"), cue(1_000, 2_000, "dois"), cue(4_000, 5_000, "três")];
+    assert_eq!(overlaps(&long), [(2, 1_000), (3, 1_000)]);
+    // Stored out of time order, but nothing overlaps.
+    assert_eq!(overlaps(&[cue(10_000, 12_000, "tarde"), cue(1_000, 2_000, "cedo")]), []);
+}
+
+#[test]
+fn overlapping_karaoke_pages_are_not_drawn_on_top_of_each_other() {
+    let transcript = parse_transcript(
+        r#"{"segments":[
+            {"start":0,"end":2.4,"words":[{"word":"um","start":0,"end":1},{"word":"dois.","start":1,"end":2.4}]},
+            {"start":2,"end":3,"words":[{"word":"três","start":2,"end":3}]}]}"#,
+    )
+    .unwrap();
+    let document =
+        karaoke::render(&transcript.words, &KaraokeOptions::new(KaraokePreset::Karaoke)).unwrap();
+    let cues = Subtitle::Ass(document).plain_cues().unwrap();
+    assert_eq!(
+        cues.iter().map(interval).collect::<Vec<_>>(),
+        [
+            (Time::ZERO, Time::from_millis(2_000)),
+            (Time::from_millis(2_000), Time::from_millis(3_000))
+        ]
+    );
 }

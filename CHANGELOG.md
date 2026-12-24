@@ -78,6 +78,11 @@ item table and the tests that cover each item.
     leaves empty `<i></i>` cues or lone hyphens.
   - `strip-speakers` no longer takes `CHEGOU ÀS 18:30` for a speaker label,
     and removes labels inside markup (`<i>JOÃO: oi</i>`).
+  - `lint` compares each cue with everything still on screen, in time order:
+    it missed overlaps with a long earlier cue, reported false ones in files
+    out of time order, and overstated the length of a contained overlap.
+  - Karaoke pages from overlapping transcript segments no longer cover each
+    other: a page ends when the next one starts.
 - **2026-12 improvement round**
   - SRT `{\an8}` becomes an ASS `\an8` override and WebVTT `line:0`, and
     comes back when converting to SRT, instead of showing as visible text.

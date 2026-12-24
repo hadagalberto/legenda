@@ -108,10 +108,29 @@ fn issue(
     LintIssue { cue, rule, message: message.into(), value, limit }
 }
 
+/// For every cue, the latest end among the cues before it in time order.
+///
+/// Time order rather than document order, because ASS events may be stored in
+/// any order; the latest end rather than the last one, because a long cue may
+/// still be on screen after a shorter one that started later. Cues with
+/// invalid timing are left out.
+fn latest_previous_ends(cues: &[PlainCue]) -> Vec<Option<Time>> {
+    let mut order: Vec<usize> =
+        (0..cues.len()).filter(|&index| cues[index].end > cues[index].start).collect();
+    order.sort_by_key(|&index| cues[index].start);
+    let mut ends = vec![None; cues.len()];
+    let mut latest: Option<Time> = None;
+    for index in order {
+        ends[index] = latest;
+        latest = latest.max(Some(cues[index].end));
+    }
+    ends
+}
+
 /// Lints cues in document order and returns all violations.
 pub fn lint(cues: &[PlainCue], config: &LintConfig) -> Vec<LintIssue> {
     let mut issues = Vec::new();
-    let mut previous_end: Option<Time> = None;
+    let previous_ends = latest_previous_ends(cues);
 
     for (position, cue) in cues.iter().enumerate() {
         let number = position + 1;
@@ -188,15 +207,15 @@ pub fn lint(cues: &[PlainCue], config: &LintConfig) -> Vec<LintIssue> {
             }
         }
 
-        if let Some(end) = previous_end {
+        if let Some(end) = previous_ends[position] {
             if cue.start < end {
                 issues.push(issue(
                     number,
                     LintRule::Overlap,
-                    "cue overlaps the previous cue",
+                    "cue overlaps an earlier cue",
                     // The overlap length in seconds; any overlap is a
                     // violation, so the limit is zero.
-                    end.as_secs_f64() - cue.start.as_secs_f64(),
+                    end.min(cue.end).as_secs_f64() - cue.start.as_secs_f64(),
                     0.0,
                 ));
             } else if let Ok(gap) = cue.start.as_rational().checked_sub(end.as_rational()) {
@@ -211,7 +230,6 @@ pub fn lint(cues: &[PlainCue], config: &LintConfig) -> Vec<LintIssue> {
                 }
             }
         }
-        previous_end = Some(cue.end);
     }
 
     issues
