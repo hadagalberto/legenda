@@ -610,3 +610,36 @@ fn edits_keep_a_delivery_format_output() {
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     assert_eq!(std::fs::read_to_string(&output).unwrap(), "0:00:02.500,0:00:03.500\nUm\n");
 }
+
+#[test]
+fn karaoke_reads_a_transcript_saved_by_powershell() {
+    // Windows PowerShell's `>` writes UTF-16 with a BOM, `-Encoding utf8`
+    // writes UTF-8 with one. Both used to be rejected.
+    let json = r#"{"words":[{"word":"Olá","start":0,"end":1}]}"#;
+    let utf8_bom = [b"\xEF\xBB\xBF", json.as_bytes()].concat();
+    let utf16_bom: Vec<u8> = json.encode_utf16().fold(vec![0xFF, 0xFE], |mut bytes, unit| {
+        bytes.extend(unit.to_le_bytes());
+        bytes
+    });
+    let directory = temp_dir();
+    for (name, bytes) in [("utf8.json", utf8_bom), ("utf16.json", utf16_bom)] {
+        let input = directory.join(name);
+        let output = directory.join("out.ass");
+        std::fs::write(&input, bytes).unwrap();
+        let result = run(&["karaoke", input.to_str().unwrap(), "-o", output.to_str().unwrap()]);
+        assert!(result.status.success(), "{name}: {}", String::from_utf8_lossy(&result.stderr));
+        let written = std::fs::read_to_string(&output).unwrap();
+        assert!(written.to_lowercase().contains("olá"), "{name}: {written}");
+    }
+}
+
+#[test]
+fn karaoke_works_in_a_pipe() {
+    let json = r#"{"words":[{"word":"oi","start":0,"end":1}]}"#;
+    let result = run_with_stdin(&["karaoke", "-", "-o", "-"], json.as_bytes());
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    // Only the subtitle goes to standard output; the summary goes to stderr.
+    assert!(stdout.starts_with("[Script Info]"), "{stdout}");
+    assert!(stdout.lines().last().unwrap().starts_with("Dialogue:"), "{stdout}");
+}

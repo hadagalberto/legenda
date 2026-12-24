@@ -88,6 +88,9 @@ item table and the tests that cover each item.
     error. Ticks default to frames when only `ttp:frameRate` is given.
   - The frame rate name `ntsc` means 29.97 fps, as in ffmpeg; it meant 23.976.
     Use `ntsc-film` for that.
+  - `karaoke` reads transcripts saved with a BOM or as UTF-16 (Windows
+    PowerShell redirection) and accepts `-` for its input; with `-o -` its
+    summary no longer ends up inside the ASS output.
 - **2026-12 improvement round**
   - SRT `{\an8}` becomes an ASS `\an8` override and WebVTT `line:0`, and
     comes back when converting to SRT, instead of showing as visible text.

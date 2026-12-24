@@ -11,7 +11,7 @@ use legenda::cli::{Cli, Command};
 use legenda_core::align;
 use legenda_core::burn::{self, BurnOptions};
 use legenda_core::delivery::DeliveryFormat;
-use legenda_core::encoding;
+use legenda_core::encoding::{self, Encoding};
 use legenda_core::error::Result;
 use legenda_core::karaoke::{self, KaraokeOptions, KaraokePreset};
 use legenda_core::lint::{LintConfig, LintReport};
@@ -344,12 +344,12 @@ fn execute() -> Result<i32> {
                 options.page_gap_threshold = Time::from_millis(cli_millis(millis)?);
             }
             options.emphasis = emphasis;
-            let json = read_text(&input)?;
+            let json = read_json(&input)?;
             let transcript = transcript::parse_transcript(&json)?;
             let document = karaoke::render(&transcript.words, &options)?;
             let pages = document.dialogues().len();
             write_bytes(&output, ass::write(&document)?.as_bytes())?;
-            println!(
+            status!(
                 "wrote {pages} karaoke pages ({}) from {} words to {}",
                 selected.name(),
                 transcript.words.len(),
@@ -403,9 +403,18 @@ fn read_bytes(path: &Path) -> Result<Vec<u8>> {
     std::fs::read(path).map_err(io_error)
 }
 
-fn read_text(path: &Path) -> Result<String> {
-    std::fs::read_to_string(path)
-        .map_err(|source| Error::IoWithPath { path: path.to_owned(), source })
+/// Reads a JSON file: UTF-8 with or without a BOM, or UTF-16 with one, which
+/// is what redirecting to a file in Windows PowerShell produces. JSON is always
+/// Unicode, so other bytes are an error instead of being guessed.
+fn read_json(path: &Path) -> Result<String> {
+    let bytes = read_bytes(path)?;
+    match encoding::detect(&bytes) {
+        Encoding::Utf8Bom | Encoding::Utf16Le | Encoding::Utf16Be => Ok(encoding::decode(&bytes).0),
+        _ => String::from_utf8(bytes).map_err(|error| Error::IoWithPath {
+            path: path.to_owned(),
+            source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+        }),
+    }
 }
 
 fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
