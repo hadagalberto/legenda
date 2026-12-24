@@ -366,7 +366,14 @@ fn sort_events(document: &mut AssDocument) -> Result<()> {
         let AssSection::Events { format, events, layout, .. } = section else { continue };
         let mut keyed: Vec<(Time, AssEvent)> = Vec::with_capacity(events.len());
         for event in events.drain(..) {
-            keyed.push((event.start(format)?, event));
+            let start = match event.start(format) {
+                Ok(start) => start,
+                // Only dialogue needs a valid time; a comment without one
+                // goes to the top.
+                Err(_) if !event.kind.eq_ignore_ascii_case("Dialogue") => Time::ZERO,
+                Err(error) => return Err(error),
+            };
+            keyed.push((start, event));
         }
         keyed.sort_by_key(|(start, _)| *start);
         events.extend(keyed.into_iter().map(|(_, event)| event));

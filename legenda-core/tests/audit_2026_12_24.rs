@@ -531,3 +531,15 @@ fn strip_hi_pairs_each_bracket_with_its_own_partner() {
         assert_eq!(ops::strip_hearing_impaired_text(input), expected);
     }
 }
+
+#[test]
+fn merging_ass_files_tolerates_a_comment_without_a_valid_time() {
+    let event = "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,um\n";
+    let comment = "Comment: 0,x,x,Default,,0,0,0,,nota\n";
+    let head = format!("{ASS_HEAD}Style: Default,Arial,20\n{ASS_EVENTS}");
+    let merged = merge_text(&[
+        (&format!("{head}{event}"), Format::Ass),
+        (&format!("{head}{comment}"), Format::Ass),
+    ]);
+    assert_eq!(merged, format!("{head}{comment}{event}"));
+}
