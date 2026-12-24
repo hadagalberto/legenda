@@ -76,3 +76,12 @@ pub(crate) fn tag_at(text: &str) -> Option<Tag<'_>> {
         name,
     })
 }
+
+/// Length in bytes of the inline tag or ASS override block at the start of
+/// `text`, or `None` when it starts with literal text.
+pub(crate) fn markup_length(text: &str) -> Option<usize> {
+    if text.starts_with("{\\") {
+        return text.find('}').map(|close| close + 1);
+    }
+    tag_at(text).map(|tag| tag.length)
+}

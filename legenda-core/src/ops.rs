@@ -9,6 +9,7 @@ use std::fmt;
 
 use crate::error::{invalid_time, Error, Result};
 use crate::model::{Format, PlainCue, Subtitle};
+use crate::text_util::markup_length;
 use crate::time::{Rational, Time};
 
 /// A frame rate expressed as an exact ratio of frames per second.
@@ -390,36 +391,29 @@ pub fn split_at_index(document: &Subtitle, index: usize) -> Result<(Subtitle, Su
 // ---------------------------------------------------------------------------
 
 /// Removes inline markup and converts line breaks to spaces, leaving only
-/// the text a viewer actually reads. Used for CPS and line-length checks.
+/// the text a viewer actually reads. Used for CPS and line-length checks and
+/// for the formats without markup (SBV, LRC).
+///
+/// Only markup is removed: subtitle tags such as `<i>` and ASS overrides
+/// (`{\i1}`). A literal `<` or `{` is text, as in `a < b` or `{x}`.
 pub fn visible_text(text: &str) -> String {
-    let mut output = String::new();
-    let mut characters = text.chars().peekable();
-    while let Some(character) = characters.next() {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(character) = rest.chars().next() {
+        let mut length = character.len_utf8();
         match character {
-            '<' => {
-                for next in characters.by_ref() {
-                    if next == '>' {
-                        break;
-                    }
-                }
-            }
-            '{' => {
-                for next in characters.by_ref() {
-                    if next == '}' {
-                        break;
-                    }
-                }
-            }
-            '\\' => match characters.peek().copied() {
-                Some('N' | 'n' | 'h') => {
-                    characters.next();
-                    output.push(' ');
-                }
-                _ => output.push(character),
+            '<' | '{' => match markup_length(rest) {
+                Some(markup) => length = markup,
+                None => output.push(character),
             },
+            '\\' if rest[1..].starts_with(['N', 'n', 'h']) => {
+                output.push(' ');
+                length = 2;
+            }
             '\n' | '\r' => output.push(' '),
             other => output.push(other),
         }
+        rest = &rest[length..];
     }
     output
 }
