@@ -488,3 +488,33 @@ fn merging_the_halves_of_a_split_file_restores_it() {
         assert_eq!(String::from_utf8(merged.encode().unwrap()).unwrap(), input);
     }
 }
+
+#[test]
+fn a_number_at_the_end_of_a_whisperx_segment_gets_time_on_screen() {
+    // `fim.` takes 2 s for 4 characters, so `2024` gets 2 s as well, or less
+    // when the next segment starts first. It used to last no time at all, and
+    // its page was never shown.
+    let words = |next: &str| {
+        let json = format!(
+            r#"{{"segments":[{{"start":0,"end":2,"words":[
+                {{"word":"fim.","start":0,"end":2}},{{"word":"2024"}}]}}{next}]}}"#
+        );
+        parse_transcript(&json).unwrap().words
+    };
+    assert_eq!(timings(&words("")), [("fim.", 0, 2_000), ("2024", 2_000, 4_000)]);
+    let next = r#",{"start":2.5,"end":3,"words":[{"word":"e","start":2.5,"end":3}]}"#;
+    assert_eq!(
+        timings(&words(next)),
+        [("fim.", 0, 2_000), ("2024", 2_000, 2_500), ("e", 2_500, 3_000)]
+    );
+}
+
+#[test]
+fn a_font_name_that_would_break_the_style_line_is_rejected() {
+    // `Style: Karaoke,Arial, x,92,...` gives libass the font size ` x`.
+    let mut options = KaraokeOptions::new(KaraokePreset::Karaoke);
+    options.font = "Arial, x".to_owned();
+    let word =
+        Word { text: "oi".into(), start: Time::ZERO, end: Time::from_millis(1), score: None };
+    assert!(karaoke::render(&[word], &options).is_err());
+}

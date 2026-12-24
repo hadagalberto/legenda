@@ -96,6 +96,10 @@ item table and the tests that cover each item.
   - `karaoke` reads transcripts saved with a BOM or as UTF-16 (Windows
     PowerShell redirection) and accepts `-` for its input; with `-o -` its
     summary no longer ends up inside the ASS output.
+  - A number at the end of a WhisperX segment (`em 2024.`), which has no timing
+    and starts where the segment ends, gets time on screen instead of none.
+  - `karaoke --font` rejects a name with a comma, which shifted every later
+    field of the ASS style.
 - **2026-12 improvement round**
   - SRT `{\an8}` becomes an ASS `\an8` override and WebVTT `line:0`, and
     comes back when converting to SRT, instead of showing as visible text.

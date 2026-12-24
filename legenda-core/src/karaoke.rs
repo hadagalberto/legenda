@@ -420,6 +420,10 @@ fn close_page_gaps(layouts: &mut [LayoutPage<'_>], threshold: Time) {
 
 /// Builds an ASS document from a word stream using `options`.
 pub fn render(words: &[Word], options: &KaraokeOptions) -> Result<AssDocument> {
+    if options.font.contains([',', '\n', '\r']) {
+        // A style line separates its fields with commas and has no escape.
+        return Err(parse_error("karaoke", "a font name cannot contain a comma or a line break"));
+    }
     let style = preset_style(options.preset);
     let pages = group_pages(words, &options.page);
     let mut layouts = layout_pages(&pages, options, &style);

@@ -111,7 +111,7 @@ fn parse_whisperx(value: &Value) -> Result<Vec<Segment>> {
         .as_array()
         .ok_or_else(|| parse_error("transcript", "WhisperX JSON has no segments array"))?;
     let mut result = Vec::with_capacity(segments.len());
-    for segment in segments {
+    for (index, segment) in segments.iter().enumerate() {
         let raw_words = segment
             .get("words")
             .and_then(Value::as_array)
@@ -134,7 +134,9 @@ fn parse_whisperx(value: &Value) -> Result<Vec<Segment>> {
         if raw.is_empty() {
             continue;
         }
-        let (start, end) = segment_bounds(segment, &raw)?;
+        let (start, segment_end) = segment_bounds(segment, &raw)?;
+        let next = segments[index + 1..].iter().find_map(|next| seconds_value(next.get("start")));
+        let end = room_for_trailing_words(&raw, start, segment_end, next);
         let words = interpolate_word_timings(&raw, start, end)?;
         result.push(Segment {
             start,
@@ -363,6 +365,36 @@ fn parse_openai(value: &Value) -> Result<Vec<Segment>> {
         return Err(parse_error("transcript", "verbose_json segments do not cover any words"));
     }
     Ok(segments)
+}
+
+/// The end of a WhisperX segment, moved later when it ends with words that
+/// have no timing and no time left.
+///
+/// WhisperX takes a segment's end from its last aligned character and cannot
+/// align digits, so in `... em 2024.` the segment stops where the number
+/// starts. The number then gets time at the segment's own speaking rate, up
+/// to the next segment.
+fn room_for_trailing_words(
+    raw: &[RawWord],
+    start: Time,
+    end: Time,
+    next_start: Option<Time>,
+) -> Time {
+    let timed = raw.iter().rposition(|word| word.end.is_some()).map_or(0, |index| index + 1);
+    let Some(last_end) = timed.checked_sub(1).and_then(|index| raw[index].end) else {
+        return end;
+    };
+    if timed == raw.len() || last_end < end || last_end <= start {
+        return end;
+    }
+    let characters = |words: &[RawWord]| {
+        let count: usize = words.iter().map(|word| word.text.chars().count()).sum();
+        Rational::from_int(i64::try_from(count.max(1)).unwrap_or(i64::MAX))
+    };
+    let rate = (last_end.as_rational() - start.as_rational()) / characters(&raw[..timed]);
+    let wanted = last_end.as_rational() + characters(&raw[timed..]) * rate;
+    let limit = next_start.map_or(wanted, |next| next.as_rational().min(wanted));
+    Time::from_rational_seconds(limit.max(end.as_rational()))
 }
 
 fn segment_bounds(segment: &Value, raw: &[RawWord]) -> Result<(Time, Time)> {
