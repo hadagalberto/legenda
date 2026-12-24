@@ -364,7 +364,7 @@ pub fn sort_and_fix_gaps(cues: &mut [PlainCue], min_gap: Time) -> Result<()> {
 /// Format-specific structure is kept. The first document sets the header and
 /// script settings; ASS styles, embedded fonts and images, and WebVTT `STYLE`,
 /// `REGION` and `NOTE` blocks of the others are added to it. An ASS style
-/// whose name is taken by a different style is renamed (`Default (2)`) along
+/// whose name is taken by a different style is renamed (`Default 2`) along
 /// with its uses. SRT cues are renumbered and a repeated WebVTT cue
 /// identifier is dropped. Documents in another format are converted first.
 pub fn merge(documents: &[Subtitle]) -> Result<Subtitle> {

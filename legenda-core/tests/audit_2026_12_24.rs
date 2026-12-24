@@ -431,12 +431,12 @@ fn merging_ass_files_keeps_styles_and_renames_clashing_ones() {
            Dialogue: 0,0:00:07.00,0:00:08.00,Default,,0,0,0,,fim\n";
     let expected = format!(
         "{ASS_HEAD}Style: Default,Arial,20\nStyle: Placa,Impact,30\n\
-         Style: Default (2),Verdana,40\nStyle: Canto,Georgia,18\n{ASS_EVENTS}\
+         Style: Default 2,Verdana,40\nStyle: Canto,Georgia,18\n{ASS_EVENTS}\
          Dialogue: 0,0:00:01.00,0:00:02.00,Default,Ana,0,0,0,,um\n\
-         Comment: 0,0:00:03.00,0:00:03.00,Default (2),,0,0,0,,nota\n\
-         Dialogue: 0,0:00:03.00,0:00:04.00,Canto,,0,0,0,,la{{\\rDefault (2)}}la\n\
+         Comment: 0,0:00:03.00,0:00:03.00,Default 2,,0,0,0,,nota\n\
+         Dialogue: 0,0:00:03.00,0:00:04.00,Canto,,0,0,0,,la{{\\rDefault 2}}la\n\
          Dialogue: 0,0:00:05.00,0:00:06.00,Placa,,0,0,0,,{{\\pos(10,20)}}SAIDA\n\
-         Dialogue: 0,0:00:07.00,0:00:08.00,Default (2),,0,0,0,,fim\n"
+         Dialogue: 0,0:00:07.00,0:00:08.00,Default 2,,0,0,0,,fim\n"
     );
     assert_eq!(merge_text(&[(&first, Format::Ass), (&second, Format::Ass)]), expected);
 }

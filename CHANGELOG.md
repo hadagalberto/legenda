@@ -34,7 +34,7 @@ item table and the tests that cover each item.
   comments and embedded fonts, and WebVTT settings, `STYLE`, `REGION` and
   `NOTE` blocks used to be dropped for plain text in a default style. A style
   whose name clashes with a different one is renamed with its uses
-  (`Default (2)`), and files with different `PlayRes` values raise a warning.
+  (`Default 2`), and files with different `PlayRes` values raise a warning.
 
 ### Changed
 
