@@ -236,8 +236,8 @@ fn append_styles(merged: &mut AssDocument, part: &AssDocument) -> HashMap<String
                 if equal {
                     continue;
                 }
-                // No parentheses: in `{\\rName (2)}` libass and VSFilter take
-                // `(` for the start of tag arguments and miss the style.
+                // No parentheses: in `{\\rName (2)}` libass takes
+                // `(` for the start of tag arguments and misses the style.
                 let unused = (2..)
                     .map(|number| format!("{name} {number}"))
                     .find(|candidate| !names.contains(candidate))
