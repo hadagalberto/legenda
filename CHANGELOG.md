@@ -70,7 +70,9 @@ item table and the tests that cover each item.
     and a later `>` is no longer dropped.
   - `a < b e c > d` keeps its text when written as WebVTT.
   - SBV and LRC output keep the text after a literal `<` or `{` (`a < b` was
-    cut to `a`), and `lint` and `reflow` count it.
+    cut to `a`), and `lint` and `reflow` count it. Only known subtitle tags
+    are removed, so `<p>` or `<strike>` in an SRT file now stays as text in
+    SBV, LRC and TTML, as it already did in WebVTT and ASS.
   - A missing blank line between two SRT or WebVTT cues no longer turns the
     second cue, timing line included, into text of the first; a WebVTT cue
     right after the `WEBVTT` line is no longer dropped.
@@ -85,7 +87,8 @@ item table and the tests that cover each item.
     and removes labels inside markup (`<i>JOÃO: oi</i>`).
   - `lint` compares each cue with everything still on screen, in time order:
     it missed overlaps with a long earlier cue, reported false ones in files
-    out of time order, and overstated the length of a contained overlap.
+    out of time order, and overstated the length of a contained overlap. The
+    message is now "cue overlaps an earlier cue"; the rule name is unchanged.
   - Karaoke pages from overlapping transcript segments no longer cover each
     other: a page ends when the next one starts.
   - TTML in the namespaces of the older drafts (`.dfxp`) is read instead of
