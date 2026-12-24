@@ -275,9 +275,16 @@ fn append_events(
         _ => None,
     });
     if let Some((target, ours, layout)) = target {
+        let already = ours.len();
         for event in events {
             let mut values = remap(&event.values, format, target);
             rename(&mut values, target);
+            // `split` copies comments into both halves; keep one of them.
+            if !event.kind.eq_ignore_ascii_case("Dialogue")
+                && ours[..already].iter().any(|own| own.kind == event.kind && own.values == values)
+            {
+                continue;
+            }
             ours.push(AssEvent { kind: event.kind.clone(), values });
             if !layout.is_empty() {
                 layout.push(AssSlot::Entry);

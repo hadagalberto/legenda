@@ -474,6 +474,7 @@ fn merging_vtt_files_keeps_settings_and_definitions() {
 fn merging_the_halves_of_a_split_file_restores_it() {
     let ass = format!(
         "{ASS_HEAD}Style: Default,Arial,20\n{ASS_EVENTS}\
+         Comment: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,nota\n\
          Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,um\n\
          Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,dois\n"
     );
